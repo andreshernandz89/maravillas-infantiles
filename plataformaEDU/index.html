@@ -2531,6 +2531,22 @@ function usuarioPadresDe(e){
   const items = (DB.estudiantes || []).filter(x => !estaRetirado(x) && x.datos && x.datos.docNumero).map(x => ({ id: x.id, nombre: x.nombre, datos: x.datos, clave: '' }));
   return asignarUsuariosPadres(items)[e.id] || '';
 }
+function consultaRecordArchivo(e, snap, anio){
+  const cSnap = (snap.cursos || []).find(x => x.id === e.cursoId) || {};
+  const partes = String(e.nombre || '').split(',');
+  const pgS = pagosParaPadresSnap(e, snap); const blqS = pgS.deuda > 0;
+  return {
+    nombres: (partes[1] || '').trim(), apellidos: (partes[0] || '').trim(),
+    fechaNacimiento: e.datos.fechaNacimiento || '', docTipo: e.datos.docTipo || 'RC', docNumero: e.datos.docNumero || '',
+    direccion: e.datos.direccion || '', correo: e.datos.correoAcudiente || '',
+    acudienteNombre: e.datos.acudiente || '', acudienteTel: e.datos.telAcudiente || '', acudienteCC: e.datos.docNumeroAcudiente || '',
+    gradoActual: cSnap.nombre || '', anio: String(anio),
+    notas: blqS ? null : notasParaPadresSnap(e, snap), asistencia: blqS ? null : asistenciaParaPadresSnap(e, snap), pagos: pgS, bloqueado: blqS, calendario: calendarioParaPadres(),
+    manualHtml: MANUAL_CONVIVENCIA_HTML, genero: e.datos.genero || '', nequiCert: (DB.instituto || {}).nequiCert || '', precioCert: precioCertificado(),
+    foto: e.foto || '', documentos: documentosParaPadres(e), enviosDocs: [], docsRequeridos: (function(){ const nivel = nivelPorNombreCurso(cSnap.nombre); const lista = nivel === 'PRIMARIA' ? DOCS_REQ_PRIMARIA : (nivel === 'PREESCOLAR' ? DOCS_REQ_PREESCOLAR : []); const ds = Array.isArray(e.documentos) ? e.documentos : []; return lista.map(nombre => ({ nombre: nombre, ok: ds.some(d => d.categoria === nombre) })); })(),
+    utiles: null
+  };
+}
 async function sincronizarConsulta2027(forzar){
   if ((typeof MODO_ARCHIVO !== 'undefined' && MODO_ARCHIVO) || (typeof SIMULANDO !== 'undefined' && SIMULANDO)) return;
   if(!FB_DB) return;
@@ -2540,6 +2556,7 @@ async function sincronizarConsulta2027(forzar){
   CONSULTA_SYNC = true;
   try{
     const mapa = {};
+    const historialC = {};
     const accesoClavePorId = {}; const accesoArchivo = [];
     await Promise.all(DB.estudiantes
       .filter(e => !estaRetirado(e) && e.datos && e.datos.docNumero)
@@ -2560,6 +2577,7 @@ async function sincronizarConsulta2027(forzar){
           foto: e.foto || '', documentos: documentosParaPadres(e), enviosDocs: enviosDocsParaPadres(e), docsRequeridos: docsRequeridosDe(e),
           utiles: null
         };
+        historialC[clave] = {}; historialC[clave][String((DB.instituto || {}).anio || '')] = Object.assign({}, mapa[clave], { manualHtml: '' });
       }));
     try{
       const sArch = await FB_DB.ref('archivos').once('value');
@@ -2573,20 +2591,16 @@ async function sincronizarConsulta2027(forzar){
             const clave = await sha256Hex(normDocMatricula(e.datos.docNumero));
             if(mapa[clave]) continue;
             accesoArchivo.push({ nombre: e.nombre, clave: clave, docNumero: e.datos.docNumero, usuarioPadres: e.datos.usuarioPadres || '' });
-            const cSnap = (snap.cursos || []).find(x => x.id === e.cursoId) || {};
-            const partes = String(e.nombre || '').split(',');
-            const pgS = pagosParaPadresSnap(e, snap); const blqS = pgS.deuda > 0;
-            mapa[clave] = {
-              nombres: (partes[1] || '').trim(), apellidos: (partes[0] || '').trim(),
-              fechaNacimiento: e.datos.fechaNacimiento || '', docTipo: e.datos.docTipo || 'RC', docNumero: e.datos.docNumero || '',
-              direccion: e.datos.direccion || '', correo: e.datos.correoAcudiente || '',
-              acudienteNombre: e.datos.acudiente || '', acudienteTel: e.datos.telAcudiente || '', acudienteCC: e.datos.docNumeroAcudiente || '',
-              gradoActual: cSnap.nombre || '', anio: String(ult),
-              notas: blqS ? null : notasParaPadresSnap(e, snap), asistencia: blqS ? null : asistenciaParaPadresSnap(e, snap), pagos: pgS, bloqueado: blqS, calendario: calendarioParaPadres(),
-              manualHtml: MANUAL_CONVIVENCIA_HTML, genero: e.datos.genero || '', nequiCert: (DB.instituto || {}).nequiCert || '', precioCert: precioCertificado(),
-              foto: e.foto || '', documentos: documentosParaPadres(e), enviosDocs: [], docsRequeridos: (function(){ const nivel = nivelPorNombreCurso(cSnap.nombre); const lista = nivel === 'PRIMARIA' ? DOCS_REQ_PRIMARIA : (nivel === 'PREESCOLAR' ? DOCS_REQ_PREESCOLAR : []); const ds = Array.isArray(e.documentos) ? e.documentos : []; return lista.map(nombre => ({ nombre: nombre, ok: ds.some(d => d.categoria === nombre) })); })(),
-              utiles: null
-            };
+            mapa[clave] = consultaRecordArchivo(e, snap, ult);
+          }
+        }
+        for(const anioA of aniosArch){
+          const snapA = arch[anioA]; if(!snapA) continue;
+          for(const eA of (snapA.estudiantes || [])){
+            if(!eA.datos || !eA.datos.docNumero) continue;
+            const claveA = await sha256Hex(normDocMatricula(eA.datos.docNumero));
+            if(!historialC[claveA]) historialC[claveA] = {};
+            if(!historialC[claveA][String(anioA)]) historialC[claveA][String(anioA)] = Object.assign({}, consultaRecordArchivo(eA, snapA, anioA), { manualHtml: '' });
           }
         }
       }
@@ -2597,6 +2611,7 @@ async function sincronizarConsulta2027(forzar){
       Object.keys(mapa).forEach(cl => { const pv = previo[cl]; if(pv){ if(pv.certificados) mapa[cl].certificados = pv.certificados; if(pv.certAvisos) mapa[cl].certAvisos = pv.certAvisos; if(pv.justifAvisos) mapa[cl].justifAvisos = pv.justifAvisos; if(pv.pagoAvisos) mapa[cl].pagoAvisos = pv.pagoAvisos; } });
     }catch(ePrev){}
     await FB_DB.ref('consulta2027').set(mapa);
+    try{ await FB_DB.ref('consultaHistorial').set(historialC); }catch(eHist){}
     try {
       const acceso = {};
       const itemsAct = (DB.estudiantes || []).filter(x => !estaRetirado(x) && x.datos && x.datos.docNumero && accesoClavePorId[x.id]).map(x => ({ id: x.id, nombre: x.nombre, datos: x.datos, clave: accesoClavePorId[x.id] }));

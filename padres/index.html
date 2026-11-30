@@ -287,6 +287,7 @@ async function sha256Hex(texto){
 function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
 function $(id){ return document.getElementById(id); }
 let CLAVE_ACTUAL = '', DATOS_ACTUAL = null;
+let HISTORIAL_ACTUAL = null, HISTORIAL_CLAVE = '', ANIO_ELEGIDO = '', DATOS_FORZADOS = null;
 const TIPOS_CERT = { estudio: 'Certificado de estudio', matricula: 'Constancia de matrícula', convivencia: 'Certificado de convivencia', pazysalvo: 'Paz y salvo' };
 const fmtP = v => '$' + Number(v || 0).toLocaleString('es-CO');
 const fmtFecha = iso => { try{ return new Date(String(iso)+'T12:00:00').toLocaleDateString('es-CO', { weekday:'long', day:'numeric', month:'long' }); }catch(e){ return String(iso||''); } };
@@ -356,9 +357,12 @@ async function consultar(){
   try{
     const clave = await sha256Hex(doc);
     CLAVE_ACTUAL = clave;
-    const r = await fetch(RTDB + '/consulta2027/' + clave + '.json');
-    if(r.ok){ const dj = await r.json(); if(esConsultaValida(dj)) datos = dj; }
-    else if(r.status === 401 || r.status === 403) estadoConsulta = 'permiso';
+    if(DATOS_FORZADOS){ datos = DATOS_FORZADOS; DATOS_FORZADOS = null; }
+    else{
+      const r = await fetch(RTDB + '/consulta2027/' + clave + '.json');
+      if(r.ok){ const dj = await r.json(); if(esConsultaValida(dj)) datos = dj; }
+      else if(r.status === 401 || r.status === 403) estadoConsulta = 'permiso';
+    }
     if(datos) DATOS_ACTUAL = datos;
     if (datos && window.__vincularPush) window.__vincularPush(clave);
     try{
@@ -367,6 +371,10 @@ async function consultar(){
       if(rp.ok){ procesoConsultado = true; proceso = esProcesoValido(pj) ? pj : null; }
       else if(rp.status === 401 || rp.status === 403) estadoConsulta = 'permiso';
     }catch(ep){ proceso = null; }
+    if(HISTORIAL_CLAVE !== clave){ HISTORIAL_CLAVE = clave; HISTORIAL_ACTUAL = null; ANIO_ELEGIDO = ''; }
+    if(!HISTORIAL_ACTUAL){
+      try{ const rh = await fetch(RTDB + '/consultaHistorial/' + clave + '.json'); if(rh.ok) HISTORIAL_ACTUAL = await rh.json(); }catch(eh){}
+    }
   }catch(e){ estadoConsulta = 'red'; }
   if(btn){ btn.disabled = false; btn.textContent = 'Consultar'; }
   if(!datos && !proceso){
@@ -536,7 +544,7 @@ async function consultar(){
     + '<button class="btn-pri" onclick="enviarDocumentos()">Enviar documentos</button><div id="docs-msg"></div><input type="file" id="docs-files-ranura" style="display:none" multiple accept="image/*,.pdf" onchange="enviarArchivosRanura(this)">'
     + '</div></div>';
 
-  res.innerHTML = (proceso ? procesoHTML(proceso) + firmaAutorizacionHTML(proceso) + firmaContratoHTML(proceso) : '') + h;
+  res.innerHTML = (proceso ? procesoHTML(proceso) + firmaAutorizacionHTML(proceso) + firmaContratoHTML(proceso) : '') + selectorAniosHTML(datos) + h;
   pintarSesion();
   MOD_ACTIVO = null;
   MODULOS.forEach(m => { const n = document.getElementById(m); if(n) n.style.display = 'none'; });
@@ -1103,6 +1111,26 @@ async function enviarDocumentosAspLista(files, categoria){
   }catch(e){
     pon('No pudimos enviar tu documento en este momento. Escríbenos por WhatsApp al 302 285 2745 y te ayudamos.');
   }
+}
+function selectorAniosHTML(datos){
+  if(!HISTORIAL_ACTUAL) return '';
+  const anios = Object.keys(HISTORIAL_ACTUAL).filter(a => /^\d{4}$/.test(a)).sort().reverse();
+  if(anios.length < 2) return '';
+  const elegido = ANIO_ELEGIDO || String((datos && datos.anio) || '');
+  let h = '<div class="card" style="padding:12px 16px"><strong>📅 Año a consultar:</strong> <span style="display:inline-flex;gap:6px;flex-wrap:wrap;margin-left:6px;vertical-align:middle">';
+  anios.forEach(a => {
+    const on = a === elegido;
+    h += '<button type="button" onclick="elegirAnioConsulta(\'' + a + '\')" style="border:1.5px solid #2f6fed;border-radius:999px;padding:5px 14px;font-weight:700;cursor:pointer;' + (on ? 'background:#2f6fed;color:#fff' : 'background:#fff;color:#2f6fed') + '">' + a + '</button>';
+  });
+  return h + '</span></div>';
+}
+async function elegirAnioConsulta(anio){
+  ANIO_ELEGIDO = anio;
+  const rec = HISTORIAL_ACTUAL && HISTORIAL_ACTUAL[anio];
+  if(rec){
+    DATOS_FORZADOS = Object.assign({}, rec, { manualHtml: (DATOS_ACTUAL && DATOS_ACTUAL.manualHtml) || rec.manualHtml || '' });
+  }
+  await consultar();
 }
 /* ---- Firma electrónica de la AUTORIZACIÓN DE USO DE IMAGEN (último paso de la matrícula) ----
  * El acudiente lee el formato del colegio, escribe su nombre completo y su cédula, dibuja su
