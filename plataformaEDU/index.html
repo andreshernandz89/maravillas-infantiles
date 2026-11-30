@@ -2613,8 +2613,14 @@ async function sincronizarConsulta2027(forzar){
       Object.keys(previo).forEach(k => { if(k.charAt(0) === 'v' && previo[k] && previo[k].verificacion && !mapa[k]) mapa[k] = previo[k]; if(k === 'docCalendario' && previo[k] && !mapa[k]) mapa[k] = previo[k]; });
       Object.keys(mapa).forEach(cl => { const pv = previo[cl]; if(pv){ if(pv.certificados) mapa[cl].certificados = pv.certificados; if(pv.certAvisos) mapa[cl].certAvisos = pv.certAvisos; if(pv.justifAvisos) mapa[cl].justifAvisos = pv.justifAvisos; if(pv.pagoAvisos) mapa[cl].pagoAvisos = pv.pagoAvisos; } });
     }catch(ePrev){}
+    Object.keys(historialC).forEach(cl => {
+      const rec = mapa[cl];
+      if(!rec || rec.verificacion || !rec.anio) return;
+      const h = {};
+      Object.keys(historialC[cl]).forEach(a => { if(a !== String(rec.anio)) h[a] = historialC[cl][a]; });
+      if(Object.keys(h).length) rec.historial = h;
+    });
     await FB_DB.ref('consulta2027').set(mapa);
-    try{ await FB_DB.ref('consultaHistorial').set(historialC); }catch(eHist){}
     try {
       const acceso = {};
       const itemsAct = (DB.estudiantes || []).filter(x => !estaRetirado(x) && x.datos && x.datos.docNumero && accesoClavePorId[x.id]).map(x => ({ id: x.id, nombre: x.nombre, datos: x.datos, clave: accesoClavePorId[x.id] }));

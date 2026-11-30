@@ -287,7 +287,7 @@ async function sha256Hex(texto){
 function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
 function $(id){ return document.getElementById(id); }
 let CLAVE_ACTUAL = '', DATOS_ACTUAL = null;
-let HISTORIAL_ACTUAL = null, HISTORIAL_CLAVE = '', ANIO_ELEGIDO = '', DATOS_FORZADOS = null;
+let HISTORIAL_ACTUAL = null, HISTORIAL_CLAVE = '', ANIO_ELEGIDO = '', DATOS_FORZADOS = null, DATOS_BASE = null;
 const TIPOS_CERT = { estudio: 'Certificado de estudio', matricula: 'Constancia de matrícula', convivencia: 'Certificado de convivencia', pazysalvo: 'Paz y salvo' };
 const fmtP = v => '$' + Number(v || 0).toLocaleString('es-CO');
 const fmtFecha = iso => { try{ return new Date(String(iso)+'T12:00:00').toLocaleDateString('es-CO', { weekday:'long', day:'numeric', month:'long' }); }catch(e){ return String(iso||''); } };
@@ -357,11 +357,18 @@ async function consultar(){
   try{
     const clave = await sha256Hex(doc);
     CLAVE_ACTUAL = clave;
+    if(HISTORIAL_CLAVE !== clave){ HISTORIAL_CLAVE = clave; HISTORIAL_ACTUAL = null; ANIO_ELEGIDO = ''; DATOS_BASE = null; }
     if(DATOS_FORZADOS){ datos = DATOS_FORZADOS; DATOS_FORZADOS = null; }
     else{
       const r = await fetch(RTDB + '/consulta2027/' + clave + '.json');
       if(r.ok){ const dj = await r.json(); if(esConsultaValida(dj)) datos = dj; }
       else if(r.status === 401 || r.status === 403) estadoConsulta = 'permiso';
+      if(datos){
+        DATOS_BASE = datos;
+        HISTORIAL_ACTUAL = {};
+        if(datos.anio) HISTORIAL_ACTUAL[String(datos.anio)] = datos;
+        if(datos.historial) Object.keys(datos.historial).forEach(a => { HISTORIAL_ACTUAL[a] = datos.historial[a]; });
+      }
     }
     if(datos) DATOS_ACTUAL = datos;
     if (datos && window.__vincularPush) window.__vincularPush(clave);
@@ -371,10 +378,6 @@ async function consultar(){
       if(rp.ok){ procesoConsultado = true; proceso = esProcesoValido(pj) ? pj : null; }
       else if(rp.status === 401 || rp.status === 403) estadoConsulta = 'permiso';
     }catch(ep){ proceso = null; }
-    if(HISTORIAL_CLAVE !== clave){ HISTORIAL_CLAVE = clave; HISTORIAL_ACTUAL = null; ANIO_ELEGIDO = ''; }
-    if(!HISTORIAL_ACTUAL){
-      try{ const rh = await fetch(RTDB + '/consultaHistorial/' + clave + '.json'); if(rh.ok) HISTORIAL_ACTUAL = await rh.json(); }catch(eh){}
-    }
   }catch(e){ estadoConsulta = 'red'; }
   if(btn){ btn.disabled = false; btn.textContent = 'Consultar'; }
   if(!datos && !proceso){
