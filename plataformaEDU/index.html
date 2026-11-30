@@ -6299,7 +6299,34 @@ function avisoSonoroRevisar(claves){
   if(AVISO_CLAVES === null){ AVISO_CLAVES = {}; claves.forEach(k => { AVISO_CLAVES[k] = 1; }); return; }
   const nuevas = claves.filter(k => !AVISO_CLAVES[k]);
   AVISO_CLAVES = {}; claves.forEach(k => { AVISO_CLAVES[k] = 1; });
-  if(nuevas.length) sonarAviso();
+  if(nuevas.length){ sonarAviso(); nuevas.forEach(k => avisoPushPersonalClave(k)); }
+}
+function avisoPushPersonalClave(k){
+  try{
+    if(!FB_DB) return;
+    let titulo = '', cuerpo = '';
+    if(k.indexOf('sol:') === 0){
+      const x = (CERTSOL || {})[k.slice(4)];
+      if(!x || x.tipoSolicitud !== 'DOCUMENTO') return;
+      const n = (x.adjuntos || []).length;
+      titulo = '📁 Documentos recibidos';
+      cuerpo = (x.estudiante || 'Un padre') + ' envió ' + n + ' archivo(s) por la Consulta de Padres.';
+    } else if(k.indexOf('mat:') === 0){
+      if(typeof matriLista !== 'function') return;
+      const m = matriLista().find(x => x.id === k.slice(4));
+      if(!m) return;
+      const e = m.estudiante || {};
+      const nom = (((e.apellidos || '') + ' ' + (e.nombres || '')).trim()) || 'Nuevo aspirante';
+      titulo = '📝 Nueva inscripción 2027';
+      cuerpo = nom + (m.grado ? ' · ' + m.grado : '') + ' se inscribió por la página del colegio.';
+    } else return;
+    const refP = FB_DB.ref('pushEnvios/personal-' + k.replace(':', '-'));
+    refP.once('value').then(s => {
+      const v = s.val();
+      if(v && v.estado === 'enviado') return;
+      return refP.set({ titulo: titulo, cuerpo: cuerpo, claves: ['personal'], estado: 'pendiente', fecha: Date.now(), url: 'https://maravillasinfantiles.com/plataformaCEMI' });
+    }).catch(function(){});
+  }catch(e){}
 }
 function avisoSonoroDesdeDatos(){
   const p = (typeof perfilActual === 'function') ? perfilActual() : null;
