@@ -518,7 +518,19 @@
       }
     } catch (e) { /* Si la verificación no responde, el envío continúa normal. */ }
     try {
-      await firebase.database().ref('matriculas2027').push(datos);
+      const refMat = await firebase.database().ref('matriculas2027').push(datos);
+      /* Aviso inmediato al personal (push): se deja en la cola en el mismo momento de la
+         inscripcion, sin depender de que haya una sesion de la plataforma abierta. La
+         clave es la misma que usa la plataforma (personal-mat-<id>) para no duplicar. */
+      try {
+        const nomA = (((datos.estudiante.apellidos || '') + ' ' + (datos.estudiante.nombres || '')).trim()) || 'Nuevo aspirante';
+        await firebase.database().ref('pushEnvios/personal-mat-' + refMat.key).set({
+          titulo: '📝 Nueva inscripción 2027',
+          cuerpo: nomA + (datos.grado ? ' · ' + datos.grado : '') + ' se inscribió por la página del colegio.',
+          claves: ['personal'], estado: 'pendiente', fecha: Date.now(),
+          url: 'https://maravillasinfantiles.com/plataformaCEMI'
+        });
+      } catch (e) { /* el aviso nunca bloquea la inscripcion */ }
       $('form-matricula').style.display = 'none';
       $('error').style.display = 'none';
       $('exito-detalle').textContent = 'Recibimos la ' + (datos.tramite === 'NUEVA' ? 'matrícula' : 'actualización de datos') + ' de ' + datos.estudiante.nombres + ' ' + datos.estudiante.apellidos + ' para el grado ' + datos.grado + ' 2027.';
