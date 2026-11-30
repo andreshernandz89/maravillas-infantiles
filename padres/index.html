@@ -536,7 +536,7 @@ async function consultar(){
     + '<button class="btn-pri" onclick="enviarDocumentos()">Enviar documentos</button><div id="docs-msg"></div><input type="file" id="docs-files-ranura" style="display:none" multiple accept="image/*,.pdf" onchange="enviarArchivosRanura(this)">'
     + '</div></div>';
 
-  res.innerHTML = (proceso ? procesoHTML(proceso) : '') + h;
+  res.innerHTML = (proceso ? procesoHTML(proceso) + firmaAutorizacionHTML(proceso) + firmaContratoHTML(proceso) : '') + h;
   pintarSesion();
   MOD_ACTIVO = null;
   MODULOS.forEach(m => { const n = document.getElementById(m); if(n) n.style.display = 'none'; });
