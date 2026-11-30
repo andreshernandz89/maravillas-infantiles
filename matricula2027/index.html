@@ -284,6 +284,7 @@
 
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
 <script>
   firebase.initializeApp({
     apiKey: "AIzaSyD8JESH5rhMkgmSjy-0h6p-zObQg-XAzQ0",
@@ -523,6 +524,7 @@
          inscripcion, sin depender de que haya una sesion de la plataforma abierta. La
          clave es la misma que usa la plataforma (personal-mat-<id>) para no duplicar. */
       try {
+        if (!firebase.auth().currentUser) await firebase.auth().signInAnonymously();
         const nomA = (((datos.estudiante.apellidos || '') + ' ' + (datos.estudiante.nombres || '')).trim()) || 'Nuevo aspirante';
         await firebase.database().ref('pushEnvios/personal-mat-' + refMat.key).set({
           titulo: '📝 Nueva inscripción 2027',
