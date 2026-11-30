@@ -1137,14 +1137,14 @@ function autorizacionCuerpoHTML(d){
     + '<p style="text-align:justify">Para constancia, se firma en Barranquilla, a los ' + esc(d.fechaTxt || '______') + '.</p>';
 }
 function firmaAutorizacionHTML(p){
-  if(!p || p.tramite === 'ACTUALIZACION') return '';
+  if(!p) return '';
   const env = (Array.isArray(p.enviosDocs) ? p.enviosDocs : []).filter(x => (x.categoria || '') === FIRMA_CATEGORIA);
   const guardada = env.find(x => x.estado === 'ATENDIDA');
   const pendiente = env.find(x => x.estado === 'PENDIENTE');
   let h = '<div class="card"><h2><span class="ico">✍️</span> Firmar autorización de uso de imagen</h2>';
   if(guardada){ return h + '<div class="aviso-ok">✔ <strong>Autorización firmada y guardada por el colegio.</strong> ¡Gracias! Este paso de la matrícula ya está completo.</div></div>'; }
   if(pendiente){ return h + '<div class="aviso-ok">🕐 <strong>Tu firma fue enviada</strong> el ' + new Date(pendiente.ts || Date.now()).toLocaleDateString('es-CO', { day: 'numeric', month: 'long', year: 'numeric' }) + ' y está en revisión del colegio. No necesitas firmarla de nuevo.</div></div>'; }
-  if((p.etapa || 'NUEVA') !== 'ADMITIDA') return '';
+  if((p.etapa || 'NUEVA') !== 'ADMITIDA' && (p.etapa || 'NUEVA') !== 'IMPORTADA') return '';
   if(env.length) h += '<div class="error" style="margin-bottom:10px">' + (env.some(x => x.estado === 'RETIRADO') ? 'El colegio retiró la autorización firmada que estaba guardada. Por favor fírmala de nuevo.' : 'El colegio no pudo guardar la firma anterior. Por favor fírmala de nuevo.') + '</div>';
   h += '<p style="margin:0 0 8px">Para completar la matrícula, el padre, la madre o el acudiente debe firmar electrónicamente la <strong>autorización de uso de imagen</strong> del estudiante (fotos y videos en redes sociales, página web, la plataforma, el observador y el material institucional del colegio). Toma menos de dos minutos:</p>'
     + '<ol style="margin:0 0 10px;padding-left:20px"><li>Lee la autorización.</li><li>Escribe tu nombre completo y tu cédula.</li><li>Dibuja tu firma con el dedo en el recuadro y pulsa «Firmar y enviar».</li></ol>'
@@ -1259,14 +1259,14 @@ function contratoCuerpoHTML(d){
     + '<p style="text-align:justify">Para constancia se firma en Barranquilla, a los ' + esc(d.fechaTxt || '______') + '.</p>';
 }
 function firmaContratoHTML(p){
-  if(!p || p.tramite === 'ACTUALIZACION') return '';
+  if(!p) return '';
   const env = (Array.isArray(p.enviosDocs) ? p.enviosDocs : []).filter(x => (x.categoria || '') === CONTRATO_CATEGORIA);
   const guardada = env.find(x => x.estado === 'ATENDIDA');
   const pendiente = env.find(x => x.estado === 'PENDIENTE');
   let h = '<div class="card"><h2><span class="ico">📝</span> Firmar contrato de matrícula</h2>';
   if(guardada){ return h + '<div class="aviso-ok">✔ <strong>Contrato de matrícula firmado y guardado por el colegio.</strong> ¡Gracias! Este paso de la matrícula ya está completo.</div></div>'; }
   if(pendiente){ return h + '<div class="aviso-ok">🕐 <strong>Tu contrato firmado fue enviado</strong> el ' + new Date(pendiente.ts || Date.now()).toLocaleDateString('es-CO', { day: 'numeric', month: 'long', year: 'numeric' }) + ' y está en revisión del colegio. No necesitas firmarlo de nuevo.</div></div>'; }
-  if((p.etapa || 'NUEVA') !== 'ADMITIDA') return '';
+  if((p.etapa || 'NUEVA') !== 'ADMITIDA' && (p.etapa || 'NUEVA') !== 'IMPORTADA') return '';
   if(env.length) h += '<div class="error" style="margin-bottom:10px">' + (env.some(x => x.estado === 'RETIRADO') ? 'El colegio retiró el contrato firmado que estaba guardado. Por favor fírmalo de nuevo.' : 'El colegio no pudo guardar el contrato firmado anterior. Por favor fírmalo de nuevo.') + '</div>';
   h += '<p style="margin:0 0 8px">¡Tu hijo(a) fue admitido(a)! Para completar la matrícula, el padre, la madre o el acudiente debe firmar electrónicamente el <strong>contrato de matrícula del año lectivo 2027</strong>:</p>'
     + '<ol style="margin:0 0 10px;padding-left:20px"><li>Lee el contrato completo.</li><li>Escribe tu nombre completo y tu cédula.</li><li>Dibuja tu firma con el dedo en el recuadro y pulsa «Firmar y enviar».</li></ol>'

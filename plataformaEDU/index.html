@@ -74,6 +74,11 @@
   button.mini{ padding:4px 10px; font-size:12.5px; border-radius:6px; }
   table{ border-collapse:collapse; width:100%; font-size:13.5px; }
   th, td{ border:1px solid var(--borde); padding:7px 9px; text-align:left; }
+  .tabla-nomina td{ padding:5px 8px; vertical-align:middle; }
+  .tabla-nomina .celda-q{ line-height:1.3; }
+  .tabla-nomina .celda-q .btn{ margin-top:3px; padding:3px 10px; font-size:12px; min-height:0; }
+  .tabla-nomina input[type=number]{ padding:5px 7px; }
+  .tabla-nomina .quincena-txt{ font-size:11.5px; color:#666; margin-left:7px; white-space:nowrap; }
   th{ background:#e8eefb; color:var(--azul-osc); }
   td.num, th.num{ text-align:center; }
   .desempeno{ font-weight:700; }
@@ -1723,10 +1728,10 @@ function matriTarjetaHTML(m){
   if(etapa !== 'IMPORTADA' && esAct){
     h += '<button class="btn mini" style="background:#0f47b8;color:#fff" onclick="matriActualizarFicha(\'' + m.id + '\')">✏️ Actualizar ficha</button>';
   }
-  if(etapa === 'NUEVA' && !esAct){
+  if(etapa === 'NUEVA'){
     h += '<button class="btn mini" onclick="matriEstado(\'' + m.id + '\',\'PROCESO\')">▶ En proceso</button>';
   } else if(etapa === 'PROCESO'){
-    h += (!esAct ? '<button class="btn mini" onclick="matriEstado(\'' + m.id + '\',\'ADMITIDA\')">✅ Admitir</button>' : '') +
+    h += '<button class="btn mini" onclick="matriEstado(\'' + m.id + '\',\'ADMITIDA\')">✅ Admitir</button>' +
       '<button class="btn btn-sec mini" onclick="matriEstado(\'' + m.id + '\',\'NUEVA\')">↩ Inscrito</button>';
   } else if(etapa === 'ADMITIDA'){
     h += (!esAct ? '<button class="btn mini" style="background:#0f47b8;color:#fff" onclick="matriCrearEstudiante(\'' + m.id + '\')"><span class="sim-mas">+</span> Crear estudiante</button>' : '') +
@@ -4894,18 +4899,18 @@ function renderNomina(){
   let total = 0, pagado = 0, nQ = 0;
   const celdaQ = (emp, pg, clave)=>{
     const ok = !!(pg && pg.ok); if(ok){ pagado += Number(pg.valor) || 0; nQ++; }
-    return '<td>' + (ok ? '<span class="sem v">Pagado</span>' : '<span class="sem r">Pendiente</span>') + '<br><span style="font-size:12px;color:#666">' + (ok ? (pg.fecha ? esc(pg.fecha) : '') : fmtPesos(quincenaDe(emp))) + '</span><br><button class="btn mini" onclick="nominaToggle(\'' + emp.id + '\',\'' + clave + '\')">' + (ok ? 'Desmarcar' : 'Marcar pagado') + '</button></td>';
+    return '<td class="celda-q">' + (ok ? '<span class="sem v">Pagado</span>' : '<span class="sem r">Pendiente</span>') + ' <span style="font-size:12px;color:#666">' + (ok ? (pg.fecha ? esc(pg.fecha) : '') : fmtPesos(quincenaDe(emp))) + '</span><br><button class="btn mini" onclick="nominaToggle(\'' + emp.id + '\',\'' + clave + '\')">' + (ok ? 'Desmarcar' : 'Marcar pagado') + '</button></td>';
   };
   const filas = N.empleados.map(emp=>{
     const pq = pagosQuincena(pagosMes[emp.id]);
     total += Number(emp.salario) || 0;
     return '<tr><td><strong>' + esc(emp.nombre) + '</strong></td><td>' + esc(emp.cargo || '') + '</td>' +
-      '<td><input type="number" min="0" step="10000" value="' + (emp.salario || '') + '" style="width:130px" onchange="nominaSalario(\'' + emp.id + '\', this.value)"><br><span style="font-size:12px;color:#666">Quincena: ' + fmtPesos(quincenaDe(emp)) + '</span></td>' +
+      '<td><input type="number" min="0" step="10000" value="' + (emp.salario || '') + '" style="width:130px" onchange="nominaSalario(\'' + emp.id + '\', this.value)"><span class="quincena-txt">Quincena: ' + fmtPesos(quincenaDe(emp)) + '</span></td>' +
       celdaQ(emp, pq.q1, 'q1') + celdaQ(emp, pq.q15, 'q15') +
       '<td><button class="btn rojo mini" onclick="nominaQuitar(\'' + emp.id + '\')">✕</button></td></tr>';
   }).join('');
   $('nomina-resumen').innerHTML = '<div class="fila"><span class="sem a">Total nómina del mes: ' + fmtPesos(total) + '</span><span class="sem v">Pagado: ' + fmtPesos(pagado) + '</span><span class="sem r">Pendiente: ' + fmtPesos(total - pagado) + '</span><span class="sem a">Quincenas pagadas: ' + nQ + '/' + (N.empleados.length * 2) + '</span></div>';
-  $('nomina-tabla').innerHTML = '<div class="scroll"><table><thead><tr><th>Empleado</th><th>Cargo</th><th>Salario mensual</th><th>Pago del 1</th><th>Pago del 15</th><th>Quitar</th></tr></thead><tbody>' + (filas || '<tr><td colspan="6">Todavía no hay empleados en la nómina. Agrega el primero abajo o trae las personas de Perfiles.</td></tr>') + '</tbody></table></div>';
+  $('nomina-tabla').innerHTML = '<div class="scroll"><table class="tabla-nomina"><thead><tr><th>Empleado</th><th>Cargo</th><th>Salario mensual</th><th>Pago del 1</th><th>Pago del 15</th><th>Quitar</th></tr></thead><tbody>' + (filas || '<tr><td colspan="6">Todavía no hay empleados en la nómina. Agrega el primero abajo o trae las personas de Perfiles.</td></tr>') + '</tbody></table></div>';
 }
 function nominaToggle(empId, quincena){
   const N = nominaDB(); const emp = N.empleados.find(x=>x.id===empId); if(!emp) return;
