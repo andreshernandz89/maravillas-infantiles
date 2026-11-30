@@ -1,7 +1,7 @@
 /* Maravillas Infantiles — Service Worker (PlataformaEDU: modo instalable + trabajo sin conexión)
    La interfaz se guarda en caché para abrir sin internet; los datos siguen
    viviendo en Firebase/localStorage y se sincronizan al volver la conexión. */
-const CACHE = 'cemi-plataforma-v2';
+const CACHE = 'cemi-plataforma-v3';
 const BASE = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png', '../escudo.png'];
 
 self.addEventListener('install', function (e) {
@@ -35,5 +35,27 @@ self.addEventListener('fetch', function (e) {
       caches.open(CACHE).then(function (c) { c.put(req, copia); });
       return r;
     });
+  }));
+});
+
+
+/* ---------- Notificaciones push (avisos al personal, 2026-11-30) ---------- */
+self.addEventListener('push', function (e) {
+  let d = {};
+  try { d = e.data ? e.data.json() : {}; } catch (err) {}
+  e.waitUntil(self.registration.showNotification(d.title || 'Plataforma', {
+    body: d.body || '',
+    icon: './icon-192.png',
+    badge: './icon-192.png',
+    data: { url: d.url || './' }
+  }));
+});
+
+self.addEventListener('notificationclick', function (e) {
+  e.notification.close();
+  const url = (e.notification.data && e.notification.data.url) || './';
+  e.waitUntil(clients.matchAll({ type: 'window', includeUncontrolled: true }).then(function (cs) {
+    for (let i = 0; i < cs.length; i++) { if (cs[i].focus) { try { cs[i].focus(); return; } catch (err) {} } }
+    return clients.openWindow(url);
   }));
 });

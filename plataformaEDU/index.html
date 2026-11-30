@@ -363,6 +363,7 @@ button.btn:hover{ background:var(--azul-osc); }
       <div class="card">
         <h2>📊 Panel de control</h2>
         <div id="panel-notificaciones"></div>
+        <div id="panel-avisos-config" style="margin-top:8px"></div>
         <div id="panel-justif"></div>
         <div id="panel-avisos-padres"></div>
         <div id="panel-push"></div>
@@ -1363,6 +1364,7 @@ function iniciarCertSolicitudes(){
     if(secP && !secP.classList.contains('hidden')) renderPanel();
     const secPg = $('tab-pagos');
     if(secPg && !secPg.classList.contains('hidden')) renderPagos();
+    if(typeof avisoSonoroDesdeDatos === 'function') avisoSonoroDesdeDatos();
   });
 }
 function puedeAprobarCert(){ const p = perfilActual(); return !!p && (p.rol === 'owner' || p.rol === 'admin'); }
@@ -1469,6 +1471,7 @@ function iniciarMatriculas(){
     if(sec && !sec.classList.contains('hidden')) renderMatriculas();
     const secP = $('tab-panel');
     if(secP && !secP.classList.contains('hidden')) renderPanel();
+    if(typeof avisoSonoroDesdeDatos === 'function') avisoSonoroDesdeDatos();
   });
 }
 function matriLista(){
@@ -6265,7 +6268,86 @@ async function avisarFaltasAhora(){
   if (typeof mostrarToast === 'function') mostrarToast('📣 Avisos de inasistencia en cola: se enviarán solo a los acudientes de los estudiantes en falta.');
 }
 setInterval(() => { revisarAvisosFalta(); }, 60000);
+/* ===== Avisos al personal: sonido en la plataforma y push con la plataforma cerrada (2026-11-30) =====
+   Suena un aviso cuando entra una notificación NUEVA de las del Panel de notificaciones
+   (inscripción 2027, documentos de un padre, pago reportado, solicitud de certificado).
+   La línea base es lo que ya existía al abrir la sesión: por lo viejo no suena.
+   El push con la plataforma cerrada lo despacha el servidor a los equipos del personal
+   que hayan pulsado «Activar avisos en este equipo» (suscripción en /pushSubs/personal). */
+const VAPID_PUBLICA = 'BJ5Gpbd8m9JU-2fr49U2I5acU7ZPL9n2mFTwK_h2xNOZBZ2PGd5Y8-TD07w1mwEe3a0MSjPhqc_-W-Td1CPKNFM';
+let AVISO_CLAVES = null, _avisoCtx = null;
+function avisoSonoroActivo(){ try{ return localStorage.getItem('cemiAvisoSonoro') !== '0'; }catch(e){ return true; } }
+function avisoSonoroToggle(){ try{ localStorage.setItem('cemiAvisoSonoro', avisoSonoroActivo() ? '0' : '1'); }catch(e){} if(avisoSonoroActivo()) sonarAviso(); renderAvisosConfig(); }
+function _avisoAudio(){ if(!_avisoCtx){ try{ _avisoCtx = new (window.AudioContext || window.webkitAudioContext)(); }catch(e){} } if(_avisoCtx && _avisoCtx.state === 'suspended') _avisoCtx.resume(); return _avisoCtx; }
+document.addEventListener('pointerdown', function(){ _avisoAudio(); });
+document.addEventListener('keydown', function(){ _avisoAudio(); });
+function sonarAviso(){
+  if(!avisoSonoroActivo()) return;
+  const ctx = _avisoAudio(); if(!ctx) return;
+  const t0 = ctx.currentTime + 0.02;
+  [[1318.5, 0], [1760, 0.17]].forEach(function(par){
+    const o = ctx.createOscillator(), g = ctx.createGain();
+    o.type = 'sine'; o.frequency.value = par[0];
+    g.gain.setValueAtTime(0.0001, t0 + par[1]);
+    g.gain.exponentialRampToValueAtTime(0.22, t0 + par[1] + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + par[1] + 0.36);
+    o.connect(g); g.connect(ctx.destination);
+    o.start(t0 + par[1]); o.stop(t0 + par[1] + 0.42);
+  });
+}
+function avisoSonoroRevisar(claves){
+  if(AVISO_CLAVES === null){ AVISO_CLAVES = {}; claves.forEach(k => { AVISO_CLAVES[k] = 1; }); return; }
+  const nuevas = claves.filter(k => !AVISO_CLAVES[k]);
+  AVISO_CLAVES = {}; claves.forEach(k => { AVISO_CLAVES[k] = 1; });
+  if(nuevas.length) sonarAviso();
+}
+function avisoSonoroDesdeDatos(){
+  const p = (typeof perfilActual === 'function') ? perfilActual() : null;
+  if(!p || p.rol === 'docente') return;
+  const claves = [];
+  Object.keys(CERTSOL || {}).forEach(id => { const x = CERTSOL[id]; if(x && x.estado === 'PENDIENTE' && x.tipoSolicitud !== 'JUSTIFICACION') claves.push('sol:' + id); });
+  if(typeof matriLista === 'function' && typeof etapaDe === 'function') matriLista().forEach(m => { if(m && etapaDe(m) === 'NUEVA' && !m.avisoCorreoInicial && !(m.avisoCorreoEtapa && m.avisoCorreoEtapa.etapa === 'NUEVA')) claves.push('mat:' + m.id); });
+  avisoSonoroRevisar(claves);
+}
+function renderAvisosConfig(){
+  const cont = $('panel-avisos-config'); if(!cont) return;
+  const p = perfilActual(); if(!p || p.rol === 'docente'){ cont.innerHTML = ''; return; }
+  const son = avisoSonoroActivo();
+  cont.innerHTML = '<div style="display:flex;justify-content:flex-end;gap:8px;align-items:center;flex-wrap:wrap">'
+    + '<button class="btn btn-sec mini" onclick="avisoSonoroToggle()" title="Sonido cuando llega una notificación nueva con la plataforma abierta">' + (son ? '🔊 Sonido de avisos: sí' : '🔇 Sonido de avisos: no') + '</button>'
+    + '<button class="btn btn-sec mini" id="btn-avisos-push" onclick="activarAvisosPush()" title="Recibir estos avisos en este equipo aunque la plataforma esté cerrada">🔔 Activar avisos en este equipo</button>'
+    + '</div>';
+  avisosPushEstado();
+}
+function _avisoB64ToU8(s){ const pad = '='.repeat((4 - s.length % 4) % 4); const b = atob((s + pad).replace(/-/g, '+').replace(/_/g, '/')); const arr = new Uint8Array(b.length); for(let i = 0; i < b.length; i++) arr[i] = b.charCodeAt(i); return arr; }
+async function avisosPushEstado(){
+  const b = $('btn-avisos-push'); if(!b) return;
+  try{
+    if(!('serviceWorker' in navigator) || !('PushManager' in window)) return;
+    if(typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+    const reg = await navigator.serviceWorker.ready;
+    const sub = await reg.pushManager.getSubscription();
+    if(sub){ b.textContent = '✅ Avisos activados en este equipo'; b.disabled = true; b.style.opacity = '.6'; }
+  }catch(e){}
+}
+async function activarAvisosPush(){
+  const p = perfilActual(); if(!p) return;
+  if(!('serviceWorker' in navigator) || !('PushManager' in window) || typeof Notification === 'undefined'){ alert('Este navegador no admite avisos. Abre la plataforma en Chrome o Edge, o instálala en el celular.'); return; }
+  try{
+    const perm = await Notification.requestPermission();
+    if(perm !== 'granted'){ alert('No se activaron los avisos: el navegador no dio el permiso de notificaciones.'); return; }
+    const reg = await navigator.serviceWorker.ready;
+    let sub = await reg.pushManager.getSubscription();
+    if(!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: _avisoB64ToU8(VAPID_PUBLICA) });
+    const j = sub.toJSON();
+    const sid = (await sha256Hex(j.endpoint)).slice(0, 40);
+    await FB_DB.ref('pushSubs/personal/' + sid).set({ endpoint: j.endpoint, keys: j.keys, nombre: p.nombre || p.usuario || 'Personal', rol: p.rol || '', ts: Date.now() });
+    avisosPushEstado();
+    alert('✅ Avisos activados en este equipo. Te llegará una notificación cuando alguien se inscriba o envíe documentos, aunque la plataforma esté cerrada.');
+  }catch(err){ alert('No se pudieron activar los avisos: ' + (err && err.message ? err.message : err)); }
+}
 function renderPanelNotificaciones(){
+  if(typeof renderAvisosConfig === 'function') renderAvisosConfig();
   const cont = $('panel-notificaciones'); if(!cont) return;
   const p = perfilActual(); if(!p || p.rol === 'docente'){ cont.innerHTML = ''; return; }
   const items = [];
