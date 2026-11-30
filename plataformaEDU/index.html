@@ -1737,7 +1737,7 @@ function matriTarjetaHTML(m){
     h += (!esAct ? '<button class="btn mini" style="background:#0f47b8;color:#fff" onclick="matriCrearEstudiante(\'' + m.id + '\')"><span class="sim-mas">+</span> Crear estudiante</button>' : '') +
       '<button class="btn btn-sec mini" onclick="matriEstado(\'' + m.id + '\',\'PROCESO\')">↩ En proceso</button>';
   }
-  if(etapa === 'IMPORTADA' && !esAct){
+  if(etapa === 'IMPORTADA'){
     h += '<button class="btn btn-sec mini" onclick="matriDevolverAdmitido(\'' + m.id + '\')">↩ Devolver a Admitido</button>';
   }
   h += (esOwner() ? '<button class="btn btn-peligro mini" onclick="matriEliminar(\'' + m.id + '\')">🗑 Eliminar</button>' : '') +
@@ -2977,7 +2977,11 @@ function matriEstudianteConMovimientos(est){
 function matriDevolverAdmitido(id){
   if(MODO_ARCHIVO || (typeof SIMULANDO !== 'undefined' && SIMULANDO)){ alert('Estás en una vista de solo lectura (año anterior o simulación de perfil). Vuelve a tu vista normal para hacer cambios.'); return; }
   const m = MATRI[id]; if(!m) return;
-  if(m.tramite === 'ACTUALIZACION'){ alert('Esta solicitud es una actualización de datos de un estudiante que ya existía: no se creó una ficha nueva, así que no hay nada que devolver.'); return; }
+  if(m.tramite === 'ACTUALIZACION'){
+    if(!confirm('¿Devolver a «Admitido»?\n\nLa solicitud volverá a la etapa Admitidos para rehacer el proceso. La ficha del estudiante conserva los datos que se actualizaron.')) return;
+    matriEstado(id, 'ADMITIDA');
+    return;
+  }
   if(m.anioCreado && Number(m.anioCreado) !== (Number(typeof anioDe === 'function' ? anioDe(DB) : 0) || 0)){ matriDevolverAdmitidoProximo(id); return; }
   const docN = normDocMatricula((m.estudiante || {}).docNumero || '');
   const est = docN ? DB.estudiantes.find(x => x.datos && normDocMatricula(x.datos.docNumero || '') === docN) : null;
