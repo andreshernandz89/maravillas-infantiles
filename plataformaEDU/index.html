@@ -297,6 +297,11 @@ button.btn:hover{ background:var(--azul-osc); }
     <div class="pass-wrap"><input type="password" id="gate-pass" placeholder="Contraseña" autocomplete="current-password"><button type="button" id="gate-ver" onclick="verClave(this)" aria-label="Mostrar u ocultar la contraseña" title="Mostrar u ocultar la contraseña"><svg class="ojo-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 12S6 5.8 12 5.8 21.5 12 21.5 12 18 18.2 12 18.2 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/></svg><svg class="ojo-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l16 16"/><path d="M10.6 6.1A9.8 9.8 0 0112 6c6 0 9.5 6 9.5 6a17.6 17.6 0 01-2.7 3.1M6.6 8A16.9 16.9 0 002.5 12s3.5 6 9.5 6c1.5 0 2.8-.3 4-.9"/><path d="M9.9 9.9a3 3 0 004.2 4.2"/></svg></button></div>
     <button id="gate-btn" onclick="entrar()">Entrar</button>
     <div id="gate-error"></div>
+    <div id="gate-reset" style="display:none">
+      <input type="password" id="gate-newpass" placeholder="Contraseña nueva" autocomplete="new-password">
+      <input type="password" id="gate-newpass2" placeholder="Confirmar contraseña nueva" autocomplete="new-password">
+      <button type="button" id="gate-reset-btn" onclick="confirmarRestablecimiento()">Guardar contraseña nueva</button>
+    </div>
 <p style="margin-top:4px"><a href="#" onclick="olvideClave(event)">¿Olvidaste tu contraseña?</a></p>
     <p class="copyr">© 2026 Centro Educativo Maravillas Infantiles · PlataformaEDU<br>Todos los derechos reservados.<br><a href="../politica-datos/" target="_blank" rel="noopener">Política de tratamiento de datos personales</a></p>
   </div>
@@ -1074,6 +1079,7 @@ const LS_KEY = 'cemi_boletines_v3';
 /* ================= NUBE (Firebase) ================= */
 const FB_CONFIG = { apiKey: "AIzaSyD8JESH5rhMkgmSjy-0h6p-zObQg-XAzQ0", authDomain: "plataforma-cemi.firebaseapp.com", databaseURL: "https://plataforma-cemi-default-rtdb.firebaseio.com", projectId: "plataforma-cemi", storageBucket: "plataforma-cemi.firebasestorage.app", messagingSenderId: "59598932057", appId: "1:59598932057:web:24cb8ee45a831374a4c948" };
 let FB_AUTH = null, FB_DB = null, NUBE_LISTA = false, ultimoEnvioNube = 0, timerNube = null, CLAVES_VIS = {};
+let CLAVES_PEND = {};
 try{ firebase.initializeApp(FB_CONFIG); FB_AUTH = firebase.auth(); FB_DB = firebase.database(); }catch(e){ console.error('Firebase no cargó', e); }
 const CLAVES_NUBE = ['instituto','cursos','estudiantes','notas','extra','parciales','asistencia','planeadores','observadores','perfiles','perfilesEliminados','auditoria','pagos','nomina','facturacion','calendario','cierres','tareas','faltaMarca','faltaAvisos','novedades','cumpleAvisos'];
 function hashDe(v){ try{ return JSON.stringify(v === undefined ? null : v); }catch(e){ return ''; } }
@@ -3049,11 +3055,30 @@ async function ownerGuardarClave(pid, valor){
   const v = String(valor || '').trim();
   if(v.length < 6){ alert('La contraseña debe tener al menos 6 caracteres.'); renderPerfiles(); return; }
   if(!FB_DB){ alert('Sin conexión con la nube.'); return; }
-  CLAVES_VIS[pid] = v;
-  try{ await FB_DB.ref('clavesVisibles/' + pid).set(v); }catch(e){ console.error(e); }
   const p = perfiles().find(x=>x.id===pid);
-  if(p && p.uid){ try{ await FB_DB.ref('pendientes/' + p.uid).set({ clave: v }); }catch(e){ console.error(e); } alert('Contraseña de ' + p.nombre + ' actualizada. Se aplica la próxima vez que entre con su contraseña actual; si no puede entrar, avísame y la aplico directo.'); }
-  else alert('Contraseña guardada. Como esta persona aún no ha entrado por primera vez, entrará con esta contraseña.');
+  if(p && p.uid){
+    /* La copia visible NO se toca: muestra la contraseña vigente hasta que la nueva
+       se aplique de verdad. La nueva queda PENDIENTE y se activa (y pasa a ser la
+       visible) en el proximo ingreso exitoso de la persona: asi lo que muestra la
+       plataforma siempre es la contraseña real del momento. */
+    if(v === (CLAVES_VIS[pid] || '')){ renderPerfiles(); return; }
+    try{ await FB_DB.ref('pendientes/' + p.uid).set({ clave: v }); }catch(e){ console.error(e); }
+    try{ await FB_DB.ref('clavesPendientes/' + pid).set({ clave: v, ts: Date.now() }); }catch(e){ console.error(e); }
+    CLAVES_PEND[pid] = { clave: v, ts: Date.now() };
+    alert('La nueva contraseña de ' + p.nombre + ' quedó PENDIENTE: se activa cuando entre con su contraseña actual, y en ese momento pasa a mostrarse como la vigente. La que se ve ahora sigue siendo su contraseña actual.');
+    renderPerfiles();
+  } else {
+    CLAVES_VIS[pid] = v;
+    try{ await FB_DB.ref('clavesVisibles/' + pid).set(v); }catch(e){ console.error(e); }
+    alert('Contraseña guardada. Como esta persona aún no ha entrado por primera vez, entrará con esta contraseña.');
+  }
+}
+async function ownerCancelarClavePendiente(pid){
+  const p = perfiles().find(x=>x.id===pid);
+  if(p && p.uid){ try{ await FB_DB.ref('pendientes/' + p.uid).remove(); }catch(e){} }
+  try{ await FB_DB.ref('clavesPendientes/' + pid).remove(); }catch(e){}
+  delete CLAVES_PEND[pid];
+  renderPerfiles();
 }
 const DISCIPLINA_ITEMS = [
   'Obedece y acata normas',
@@ -3319,6 +3344,45 @@ function pintarEsperaIngreso(){
 }
 function limpiarEsperaIngreso(){ try{ localStorage.removeItem('gate_espera_hasta'); localStorage.removeItem('gate_espera_nivel'); }catch(e){} }
 pintarEsperaIngreso();
+manejarEnlaceRestablecimiento();
+/* Restablecimiento DENTRO de la plataforma: el enlace del correo llega aqui mismo
+   (olvideClave pide handleCodeInApp). Al guardar la clave nueva se entra de una vez
+   y ese ingreso sincroniza la copia visible del perfil: la real y la visible nunca
+   quedan desincronizadas por esta via. */
+let _resetCode = null, _resetCorreo = '';
+async function manejarEnlaceRestablecimiento(){
+  if(!FB_AUTH) return;
+  const q = new URLSearchParams(location.search);
+  if(q.get('mode') !== 'resetPassword' || !q.get('oobCode')) return;
+  _resetCode = q.get('oobCode');
+  try{ _resetCorreo = await FB_AUTH.verifyPasswordResetCode(_resetCode); }
+  catch(e){ const ge = $('gate-error'); if(ge) ge.textContent = 'Este enlace de restablecimiento ya venció o ya fue usado. Pide uno nuevo desde «¿Olvidaste tu contraseña?»'; return; }
+  const card = document.querySelector('#gate .gate-card'); if(!card) return;
+  const sub = card.querySelector('p'); if(sub) sub.textContent = 'Restablece la contraseña de ' + _resetCorreo;
+  const gu = $('gate-user'); if(gu) gu.style.display = 'none';
+  const pw = card.querySelector('.pass-wrap'); if(pw) pw.style.display = 'none';
+  const gb = $('gate-btn'); if(gb) gb.style.display = 'none';
+  const olv = card.querySelector('a[onclick^="olvideClave"]'); if(olv && olv.parentElement) olv.parentElement.style.display = 'none';
+  const gr = $('gate-reset'); if(gr) gr.style.display = 'block';
+  const ge2 = $('gate-error'); if(ge2) ge2.textContent = '';
+}
+async function confirmarRestablecimiento(){
+  const n1 = ($('gate-newpass') || {}).value || '', n2 = ($('gate-newpass2') || {}).value || '';
+  const ge = $('gate-error');
+  if(n1.length < 6){ ge.textContent = 'La contraseña nueva debe tener al menos 6 caracteres.'; return; }
+  if(n1 !== n2){ ge.textContent = 'Las dos contraseñas no coinciden.'; return; }
+  const btn = $('gate-reset-btn'); if(btn) btn.disabled = true;
+  try{
+    await FB_AUTH.confirmPasswordReset(_resetCode, n1);
+    window._ultimaClave = n1;
+    await FB_AUTH.signInWithEmailAndPassword(_resetCorreo, n1);
+    try{ history.replaceState({}, '', location.pathname); }catch(e){}
+  }catch(err){
+    console.error(err);
+    if(btn) btn.disabled = false;
+    ge.textContent = 'No se pudo restablecer. El enlace puede haber vencido: pide uno nuevo desde «¿Olvidaste tu contraseña?»';
+  }
+}
 async function olvideClave(e){
   if(e) e.preventDefault();
   const usu = normNombre($('gate-user').value).toLowerCase().replace(/\s+/g,'');
@@ -3328,7 +3392,7 @@ async function olvideClave(e){
     const s = await FB_DB.ref('loginMap/' + usu).once('value');
     const correo = s.val();
     if(!correo || /\.local$/i.test(correo)){ $('gate-error').textContent = 'Tu cuenta aún no tiene un correo real registrado: el enlace de restablecimiento solo puede llegar al correo que tengas registrado en tu perfil (ese correo se completa en «Mi perfil» cuando entras). Si no puedes entrar, pide al dueño de la plataforma que te ayude a registrarlo.'; return; }
-    await FB_AUTH.sendPasswordResetEmail(correo);
+    await FB_AUTH.sendPasswordResetEmail(correo, { url: location.origin + location.pathname, handleCodeInApp: true });
     $('gate-error').textContent = 'Te enviamos un enlace para restablecer tu contraseña al correo registrado. Revisa tu bandeja de entrada y sigue el enlace.';
   }catch(err){ console.error(err); $('gate-error').textContent = 'No se pudo enviar el restablecimiento. Inténtalo de nuevo en un momento.'; }
 }
@@ -7136,7 +7200,7 @@ function renderPerfiles(){
             ? '<div style="margin-top:10px"><label>Grados adicionales (solo el Owner los modifica)</label><div>' + DB.cursos.filter(c=>normNombre(c.nombre)!==normNombre(p.cursoNombre||'')).map(c=>'<label class="check-mod"><input type="checkbox" ' + (((p.gradosExtra||[]).some(n=>normNombre(n)===normNombre(c.nombre))) ? 'checked' : '') + ' onchange="perfilGradoExtra(\'' + p.id + '\',\'' + esc(c.nombre) + '\',this.checked)"> ' + esc(c.nombre) + '</label>').join('') + '</div><p class="ayuda" style="margin:2px 0 0">La docente también podrá trabajar estos grados en Notas, Asistencia, Planeador, Observador y Boletines.</p></div>'
             : '<p class="ayuda" style="margin-top:10px">Grados adicionales: ' + ((p.gradosExtra||[]).length ? esc((p.gradosExtra||[]).join(', ')) : 'ninguno') + ' — solo el Owner los modifica.</p>')
         : '';
-      const claveHtml = esOwner() ? '<div><label>Contraseña (la ves solo tú, Owner)</label><input type="text" value="' + esc(CLAVES_VIS[p.id] || '') + '" style="width:150px" onchange="ownerGuardarClave(\'' + p.id + '\',this.value)"><div style="font-size:11px;color:#5a6a7d;margin-top:2px">Restablece en: ' + esc((p.info && p.info.correo) || (p.email && !String(p.email).endsWith('@plataforma-cemi.local') ? p.email : '') || 'Sin correo registrado aún') + '</div></div>' : '';
+      const claveHtml = esOwner() ? '<div><label>Contraseña (la ves solo tú, Owner)</label><input type="text" value="' + esc(CLAVES_VIS[p.id] || '') + '" style="width:150px" onchange="ownerGuardarClave(\'' + p.id + '\',this.value)"><div style="font-size:11px;color:#5a6a7d;margin-top:2px">Restablece en: ' + esc((p.info && p.info.correo) || (p.email && !String(p.email).endsWith('@plataforma-cemi.local') ? p.email : '') || 'Sin correo registrado aún') + '</div>' + ((typeof CLAVES_PEND !== 'undefined' && CLAVES_PEND[p.id]) ? '<div style="font-size:11px;color:#9a6a00;margin-top:2px">⏳ Pendiente: «' + esc(CLAVES_PEND[p.id].clave) + '» — se activa cuando entre con su contraseña actual. <a href="#" onclick="ownerCancelarClavePendiente(\'' + p.id + '\');return false;">cancelar</a></div>' : '') + '</div>' : '';
       const del = (esOwner() && p.rol!=='owner') ? '<div><label>&nbsp;</label><br><button class="btn rojo mini" onclick="eliminarPerfil(\'' + p.id + '\')">Eliminar perfil</button></div>' : '';
       const salarioHtml = editaFS ? '<div><label>Salario mensual (solo lo ven Owner y Administrativo)</label><input type="number" min="0" step="1000" value="' + (p.salario || '') + '" placeholder="0" style="width:150px" onchange="perfilSalario(\'' + p.id + '\',this.value)"><div style="font-size:11px;color:#5a6a7d;margin-top:2px">' + (p.salario ? fmtPesos(p.salario) + ' al mes · quincena de ' + fmtPesos(Math.round(p.salario/2)) : 'Sin salario registrado') + '</div></div>' : '';
       det = '<div style="border-top:1px solid #e2e8f0;margin-top:10px;padding-top:10px">'
@@ -7351,11 +7415,11 @@ if(FB_AUTH){
       try{
         const pend = await FB_DB.ref('pendientes/' + user.uid).once('value');
         const pv = pend.val();
-        if(pv && pv.clave){ try{ await user.updatePassword(pv.clave); claveEfectiva = pv.clave; }catch(e){ console.error(e); } try{ await FB_DB.ref('pendientes/' + user.uid).remove(); }catch(e){} }
+        if(pv && pv.clave){ try{ await user.updatePassword(pv.clave); claveEfectiva = pv.clave; }catch(e){ console.error(e); } try{ await FB_DB.ref('pendientes/' + user.uid).remove(); }catch(e){} try{ await FB_DB.ref('clavesPendientes/' + p.id).remove(); delete CLAVES_PEND[p.id]; }catch(e){} }
       }catch(e){ console.error(e); }
       if(claveEfectiva){ try{ await FB_DB.ref('clavesVisibles/' + p.id).set(claveEfectiva); }catch(e){} }
       window._ultimaClave = null;
-      if(p.rol === 'owner'){ try{ const cv = await FB_DB.ref('clavesVisibles').once('value'); CLAVES_VIS = cv.val() || {}; }catch(e){} }
+      if(p.rol === 'owner'){ try{ const cv = await FB_DB.ref('clavesVisibles').once('value'); CLAVES_VIS = cv.val() || {}; }catch(e){} try{ const cp = await FB_DB.ref('clavesPendientes').once('value'); CLAVES_PEND = cp.val() || {}; }catch(e){} }
       guardar();
       escucharNube();
       iniciarMatriculas();
