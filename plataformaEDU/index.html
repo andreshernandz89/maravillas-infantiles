@@ -544,6 +544,7 @@ button.btn:hover{ background:var(--azul-osc); }
     <section id="tab-matriculas" class="hidden">
       <div class="card">
         <h2>📥 Matrículas — respuestas del formulario</h2>
+        <div style="margin:10px 0"><input type="search" id="matri-busq" placeholder="🔍 Buscar por nombre del estudiante, acudiente, documento, usuario o grado…" oninput="MATRI_BUSQ=this.value;pintarMatriTablero()" style="width:100%;box-sizing:border-box;padding:10px 12px;border:1.5px solid #cbd5e1;border-radius:10px;font-size:15px"></div>
         <div id="matri-resumen" style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0"></div>
         <div id="matri-lista"></div>
       </div>
@@ -1779,12 +1780,29 @@ function matriTarjetaHTML(m){
     }
   return h + '</div>';
 }
+/* BUSCADOR DE MATRÍCULAS (pedido de Andres, 2026-12-01): filtra las tarjetas del tablero por
+   nombre del estudiante, acudiente, documento, teléfono, correo, usuario de padres o grado,
+   sin importar tildes ni mayúsculas; cada palabra escrita debe aparecer en la tarjeta. */
+let MATRI_BUSQ = '';
+function matriNormBusq(s){ return String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, ''); }
+function matriCoincideBusq(m, q){
+  const e = m.estudiante || {}, a = m.acudiente || {};
+  const paja = matriNormBusq([e.nombres, e.apellidos, e.docNumero, e.correo, a.nombre, a.telefono, a.cc, m.grado, m.usuarioPadres].join(' '));
+  return q.split(/\s+/).filter(Boolean).every(t => paja.indexOf(t) >= 0);
+}
 function renderMatriculas(){
   iniciarMatriculas();
   if(typeof iniciarCertSolicitudes === 'function') iniciarCertSolicitudes();
   sincronizarConsulta2027(false);
   sincronizarProceso2027();
-  const lista = matriLista();
+  pintarMatriTablero();
+}
+function pintarMatriTablero(){
+  const q = matriNormBusq(MATRI_BUSQ).trim();
+  const qEsc = q.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  let lista = matriLista();
+  const totalGeneral = lista.length;
+  if(q) lista = lista.filter(m => matriCoincideBusq(m, q));
   const porEtapa = { NUEVA: [], PROCESO: [], ADMITIDA: [], IMPORTADA: [], DESCONOCIDA: [] };
   lista.forEach(m => porEtapa[etapaDe(m)].push(m));
   $('matri-resumen').innerHTML =
@@ -1793,8 +1811,9 @@ function renderMatriculas(){
     '<span class="sem c">✅ Admitidos: ' + porEtapa.ADMITIDA.length + '</span>' +
     '<span class="sem v">🎓 Matriculados: ' + porEtapa.IMPORTADA.length + '</span>' +
     (porEtapa.DESCONOCIDA.length ? '<span class="sem" style="background:#fee2e2;color:#991b1b">⚠️ Etapa no reconocida: ' + porEtapa.DESCONOCIDA.length + '</span>' : '') +
-    '<span class="sem">Total: ' + lista.length + '</span>';
+    '<span class="sem">Total: ' + lista.length + '</span>' + (q ? '<span class="sem" style="background:#dbeafe;color:#1e40af">🔍 ' + lista.length + ' de ' + totalGeneral + ' para «' + qEsc + '»</span>' : '');
   if(!lista.length){
+    if(q){ $('matri-lista').innerHTML = '<p class="ayuda">Sin resultados para «' + qEsc + '». Borra la búsqueda para ver todas las respuestas.</p>'; return; }
     $('matri-lista').innerHTML = '<p class="ayuda">Todavía no han llegado formularios. Comparte el enlace <strong>maravillasinfantiles.com/matricula2027</strong> por WhatsApp y aquí aparecerán las respuestas al instante.</p>';
     return;
   }
