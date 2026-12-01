@@ -5150,7 +5150,9 @@ async function imprimirConstancia(tipo){
       verifHtml = '<div style="position:absolute;left:1.02in;right:1.02in;bottom:0.55in;border-top:1px solid #bbb;padding-top:7pt;display:flex;gap:10px;align-items:center"><div id="qr-verif" style="width:60px;height:60px;flex:none"></div><div style="font-size:9.5pt;color:#333;line-height:1.4">Verifica la autenticidad de este documento en <strong>maravillasinfantiles.com/verificar</strong><br>Código de verificación: <strong>' + codigo + '</strong></div></div>';
     }
   }catch(errVer){ verifHtml = ''; urlVerif = ''; }
-  $('print-area').innerHTML = '<div style="position:relative;width:8.5in;height:10.99in;margin:0 auto;font-family:Calibri,Arial,sans-serif;color:#111;overflow:hidden">' +
+  const esCelular = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const hojaW = esCelular ? '7.39in' : '8.5in', hojaH = esCelular ? '9.55in' : '10.99in';
+  $('print-area').innerHTML = '<div style="position:relative;width:' + hojaW + ';height:' + hojaH + ';margin:0 auto;font-family:Calibri,Arial,sans-serif;color:#111;overflow:hidden">' +
     '<img src="/plataformaCEMI/membrete.png" alt="" style="position:absolute;inset:0;width:100%;height:100%">' +
     '<div style="position:absolute;inset:0;padding:3.02in 1.02in 1.45in 1.02in;display:flex;flex-direction:column">' + contenido + verifHtml + '</div></div>';
   if(urlVerif){ try{ const q = document.getElementById('qr-verif'); if(q && window.QRCode) new QRCode(q, { text: urlVerif, width: 60, height: 60 }); }catch(eQr){} }
