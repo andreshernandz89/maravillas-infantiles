@@ -2585,7 +2585,13 @@ function usuarioPadresDe(e){
 function consultaRecordArchivo(e, snap, anio){
   const cSnap = (snap.cursos || []).find(x => x.id === e.cursoId) || {};
   const partes = String(e.nombre || '').split(',');
-  const pgS = pagosParaPadresSnap(e, snap); const blqS = pgS.deuda > 0;
+  let pgS = pagosParaPadresSnap(e, snap);
+  /* PAZ Y SALVO AÑOS 2025 Y ANTERIORES (CEMI, 2026-12-01): el colegio declara que en 2025 y
+     años anteriores TODOS están a paz y salvo con los pagos; la consulta de esos años se
+     publica sin deuda y sin bloquear las notas. El registro interno del año archivado NO se
+     altera: esto solo cambia lo que ve el acudiente en su consulta. */
+  if(Number(anio) <= 2025) pgS = Object.assign({}, pgS, { matriculaOk: true, mesesPagados: MESES_PENSION.length, pendientes: [], deuda: 0 });
+  const blqS = pgS.deuda > 0;
   return {
     nombres: (partes[1] || '').trim(), apellidos: (partes[0] || '').trim(),
     fechaNacimiento: e.datos.fechaNacimiento || '', docTipo: e.datos.docTipo || 'RC', docNumero: e.datos.docNumero || '',
