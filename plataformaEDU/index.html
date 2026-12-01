@@ -546,7 +546,7 @@ button.btn:hover{ background:var(--azul-osc); }
         <h2>📥 Matrículas — respuestas del formulario</h2>
         <p class="ayuda">Aquí llegan los formularios que los padres diligencian en <strong>maravillasinfantiles.com/matricula2027</strong> (el enlace que se comparte por WhatsApp). Revisa cada respuesta, contacta al acudiente y muévela por las etapas de admisión (Inscrito → En proceso → Admitido); en Admitidos creas el estudiante con los datos ya digitados y la respuesta pasa a Matriculados.</p>
         <div id="matri-resumen" style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0"></div>
-        <div style="margin:8px 0"><button class="btn btn-sec mini" onclick="sincronizarConsulta2027(true)">🔄 Sincronizar datos de actualización</button> <span class="ayuda" id="matri-sync-info">Cuando un estudiante antiguo elige «Actualización de datos», el formulario le pide su número de documento y le trae la información que ya tenemos guardada. Esos datos de consulta se sincronizan solos al abrir esta pestaña.</span></div>
+        <div style="margin:8px 0"><span class="ayuda" id="matri-sync-info">La consulta de padres se sincroniza automáticamente: cada cambio en la plataforma y cada actualización que envía un acudiente se publican solos, sin necesidad de ningún botón.</span></div>
         <div id="matri-lista"></div>
       </div>
     </section>
@@ -1093,7 +1093,7 @@ function nombresEnMayuscula(){
   const up = v => (typeof v === 'string' && v) ? v.toUpperCase() : v;
   (DB.estudiantes || []).forEach(e => { if(!e) return; e.nombre = up(e.nombre); if(e.datos) e.datos.acudiente = up(e.datos.acudiente); });
 }
-function aplicarDatosNube(datos){ if (typeof MODO_ARCHIVO !== 'undefined' && MODO_ARCHIVO) return; NUBE_YA_APLICO = true; DB = datos; if(!Array.isArray(DB.tareas)) DB.tareas = []; saneamientoNube(); nombresEnMayuscula(); if(typeof respaldoAutomatico === 'function') respaldoAutomatico(); if(typeof fusionarPagosWallet === 'function') fusionarPagosWallet(); if(typeof sincronizarConsulta2027 === 'function') sincronizarConsulta2027(false); guardarCopiaLocal(); const d = dbParaNube(); CLAVES_NUBE.forEach(k=>{ hashNube[k] = hashDe(d[k]); }); }
+function aplicarDatosNube(datos){ if (typeof MODO_ARCHIVO !== 'undefined' && MODO_ARCHIVO) return; NUBE_YA_APLICO = true; DB = datos; if(!Array.isArray(DB.tareas)) DB.tareas = []; saneamientoNube(); nombresEnMayuscula(); if(typeof respaldoAutomatico === 'function') respaldoAutomatico(); if(typeof fusionarPagosWallet === 'function') fusionarPagosWallet(); if(typeof sincronizarConsulta2027 === 'function') sincronizarConsulta2027(false); if(typeof programarSyncConsultaAuto === 'function') programarSyncConsultaAuto(); guardarCopiaLocal(); const d = dbParaNube(); CLAVES_NUBE.forEach(k=>{ hashNube[k] = hashDe(d[k]); }); }
 let MATRI = {}, MATRI_ACTIVO = false, MATRI_SEL = '';
 let CERTSOL = {}, CERTSOL_ACTIVO = false;
 const PRECIO_CERT = 12000;
@@ -1473,6 +1473,7 @@ function iniciarMatriculas(){
         }
       }
     }catch(e){ console.error('Reparación de nombre (doc 1048097391):', e); }
+    if(typeof programarSyncConsultaAuto === 'function') programarSyncConsultaAuto();
     const sec = $('tab-matriculas');
     if(sec && !sec.classList.contains('hidden')) renderMatriculas();
     const secP = $('tab-panel');
@@ -1873,6 +1874,30 @@ async function sincronizarProceso2027(){
   }catch(err){ console.error('sincronizarProceso2027:', err); }
 }
 let CONSULTA_SYNC = false;
+/* SINCRONIZACIÓN DE CONSULTA 100% AUTOMÁTICA (orden de Andres, 2026-12-01: «hazlo totalmente
+   automático, no quiero ese botón»): el botón manual se eliminó. programarSyncConsultaAuto()
+   se llama desde guardar() (todo cambio de la plataforma), desde el listener de matriculas2027
+   (cada actualización/inscripción que envía un acudiente) y desde aplicarDatosNube() (cambios
+   que llegan de otra sesión). Agrupa los cambios con una espera de 5 s y, si una sincronización
+   ya va en curso, deja una más en cola; nunca corre en vistas de solo lectura ni simulación. */
+let SYNC_AUTO_TIMER = null, SYNC_AUTO_EN_CURSO = false, SYNC_AUTO_PENDIENTE = false;
+function programarSyncConsultaAuto(){
+  if ((typeof MODO_ARCHIVO !== 'undefined' && MODO_ARCHIVO) || (typeof SIMULANDO !== 'undefined' && SIMULANDO)) return;
+  if(!FB_DB) return;
+  if(SYNC_AUTO_TIMER) clearTimeout(SYNC_AUTO_TIMER);
+  SYNC_AUTO_TIMER = setTimeout(ejecutarSyncConsultaAuto, 5000);
+}
+async function ejecutarSyncConsultaAuto(){
+  SYNC_AUTO_TIMER = null;
+  if(SYNC_AUTO_EN_CURSO){ SYNC_AUTO_PENDIENTE = true; return; }
+  if(!DB || !Array.isArray(DB.estudiantes) || !DB.estudiantes.length) return;
+  const p = (typeof perfilActual === 'function') ? perfilActual() : null;
+  if(!p || !(p.rol === 'owner' || p.rol === 'coord' || p.rol === 'admin')) return;
+  SYNC_AUTO_EN_CURSO = true;
+  try{ await sincronizarConsulta2027(true); }catch(e){ console.error('Sync automática de consulta:', e); }
+  SYNC_AUTO_EN_CURSO = false;
+  if(SYNC_AUTO_PENDIENTE){ SYNC_AUTO_PENDIENTE = false; programarSyncConsultaAuto(); }
+}
 async function sha256Hex(txt){
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(txt));
   return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
@@ -3218,7 +3243,7 @@ async function cargarDesdeIDB(){
   }catch(e){}
 }
 cargarDesdeIDB();
-function guardar(){ if ((typeof MODO_ARCHIVO !== 'undefined' && MODO_ARCHIVO) || (typeof SIMULANDO !== 'undefined' && SIMULANDO)) return; guardarCopiaLocal(); actualizarBannerDemo(); programarGuardarNube(); }
+function guardar(){ if ((typeof MODO_ARCHIVO !== 'undefined' && MODO_ARCHIVO) || (typeof SIMULANDO !== 'undefined' && SIMULANDO)) return; guardarCopiaLocal(); actualizarBannerDemo(); programarGuardarNube(); if(typeof programarSyncConsultaAuto === 'function') programarSyncConsultaAuto(); }
 function uid(){ return 'id' + Math.random().toString(36).slice(2,9); }
 
 function semilla(){
