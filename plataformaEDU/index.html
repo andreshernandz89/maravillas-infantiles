@@ -545,6 +545,11 @@ button.btn:hover{ background:var(--azul-osc); }
       <div class="card">
         <h2>📥 Matrículas — respuestas del formulario</h2>
         <div style="margin:10px 0"><input type="search" id="matri-busq" placeholder="🔍 Buscar por nombre del estudiante, acudiente, documento, usuario o grado…" oninput="MATRI_BUSQ=this.value;pintarMatriTablero()" style="width:100%;box-sizing:border-box;padding:10px 12px;border:1.5px solid #cbd5e1;border-radius:10px;font-size:15px"></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin:0 0 4px">
+          <button type="button" class="btn mini" id="matri-f-todos" onclick="matriFiltroSet('TODOS')">👥 Todos</button>
+          <button type="button" class="btn btn-sec mini" id="matri-f-nuevos" onclick="matriFiltroSet('NUEVOS')">🆕 Solo nuevos</button>
+          <button type="button" class="btn btn-sec mini" id="matri-f-antiguos" onclick="matriFiltroSet('ANTIGUOS')">🔄 Solo antiguos</button>
+        </div>
         <div id="matri-resumen" style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0"></div>
         <div id="matri-lista"></div>
       </div>
@@ -1784,6 +1789,12 @@ function matriTarjetaHTML(m){
    nombre del estudiante, acudiente, documento, teléfono, correo, usuario de padres o grado,
    sin importar tildes ni mayúsculas; cada palabra escrita debe aparecer en la tarjeta. */
 let MATRI_BUSQ = '';
+let MATRI_FILTRO = 'TODOS';
+function matriFiltroSet(f){ MATRI_FILTRO = f; pintarMatriTablero(); }
+function matriFiltroPintarBotones(){
+  const mapa = { TODOS: 'matri-f-todos', NUEVOS: 'matri-f-nuevos', ANTIGUOS: 'matri-f-antiguos' };
+  Object.keys(mapa).forEach(k => { const b = $(mapa[k]); if(b) b.className = 'btn mini' + (MATRI_FILTRO === k ? '' : ' btn-sec'); });
+}
 function matriNormBusq(s){ return String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, ''); }
 function matriCoincideBusq(m, q){
   const e = m.estudiante || {}, a = m.acudiente || {};
@@ -1798,11 +1809,14 @@ function renderMatriculas(){
   pintarMatriTablero();
 }
 function pintarMatriTablero(){
+  matriFiltroPintarBotones();
   const q = matriNormBusq(MATRI_BUSQ).trim();
   const qEsc = q.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   let lista = matriLista();
   const totalGeneral = lista.length;
   if(q) lista = lista.filter(m => matriCoincideBusq(m, q));
+  if(MATRI_FILTRO === 'NUEVOS') lista = lista.filter(m => m.tramite !== 'ACTUALIZACION');
+  else if(MATRI_FILTRO === 'ANTIGUOS') lista = lista.filter(m => m.tramite === 'ACTUALIZACION');
   const porEtapa = { NUEVA: [], PROCESO: [], ADMITIDA: [], IMPORTADA: [], DESCONOCIDA: [] };
   lista.forEach(m => porEtapa[etapaDe(m)].push(m));
   $('matri-resumen').innerHTML =
@@ -1811,9 +1825,10 @@ function pintarMatriTablero(){
     '<span class="sem c">✅ Admitidos: ' + porEtapa.ADMITIDA.length + '</span>' +
     '<span class="sem v">🎓 Matriculados: ' + porEtapa.IMPORTADA.length + '</span>' +
     (porEtapa.DESCONOCIDA.length ? '<span class="sem" style="background:#fee2e2;color:#991b1b">⚠️ Etapa no reconocida: ' + porEtapa.DESCONOCIDA.length + '</span>' : '') +
-    '<span class="sem">Total: ' + lista.length + '</span>' + (q ? '<span class="sem" style="background:#dbeafe;color:#1e40af">🔍 ' + lista.length + ' de ' + totalGeneral + ' para «' + qEsc + '»</span>' : '');
+    '<span class="sem">Total: ' + lista.length + '</span>' + (q ? '<span class="sem" style="background:#dbeafe;color:#1e40af">🔍 ' + lista.length + ' de ' + totalGeneral + ' para «' + qEsc + '»</span>' : '') + (MATRI_FILTRO !== 'TODOS' ? '<span class="sem" style="background:#dbeafe;color:#1e40af">' + (MATRI_FILTRO === 'NUEVOS' ? '🆕 Solo nuevos' : '🔄 Solo antiguos') + ': ' + lista.length + ' de ' + totalGeneral + '</span>' : '');
   if(!lista.length){
     if(q){ $('matri-lista').innerHTML = '<p class="ayuda">Sin resultados para «' + qEsc + '». Borra la búsqueda para ver todas las respuestas.</p>'; return; }
+    if(MATRI_FILTRO !== 'TODOS'){ $('matri-lista').innerHTML = '<p class="ayuda">No hay respuestas de estudiantes ' + (MATRI_FILTRO === 'NUEVOS' ? 'nuevos' : 'antiguos') + ' por ahora. Toca «Todos» para ver las demás.</p>'; return; }
     $('matri-lista').innerHTML = '<p class="ayuda">Todavía no han llegado formularios. Comparte el enlace <strong>maravillasinfantiles.com/matricula2027</strong> por WhatsApp y aquí aparecerán las respuestas al instante.</p>';
     return;
   }
