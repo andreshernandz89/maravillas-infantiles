@@ -439,7 +439,7 @@ async function consultar(){
   const stat = (t, v, s, pc) => '<div class="stat"><div class="st-t">' + t + '</div><div class="st-v">' + v + '</div><div class="st-s">' + s + '</div>' + (pc == null ? '' : barra(pc)) + '</div>';
   let stats = '';
   if(!bloqueado && datos.asistencia){ const a = datos.asistencia; const tot = (a.presentes||0) + (a.faltas||0) + (a.justificadas||0); const pc = tot ? Math.round((a.presentes||0) / tot * 100) : 100; stats += stat('Asistencia', pc + '%', (a.presentes||0) + ' presentes · ' + ((a.faltas||0) + (a.justificadas||0)) + ' faltas', pc); }
-  if(datos.pagos){ const p = datos.pagos; stats += stat('Pensiones', (p.mesesPagados||0) + ' de 10', p.deuda > 0 ? ('Pendiente: ' + fmtP(p.deuda)) : 'A paz y salvo ✔', (p.mesesPagados||0) * 10); }
+  if(datos.pagos){ const p = datos.pagos; stats += stat('Pensiones', (p.mesesPagados||0) + ' de 10', p.deuda > 0 ? ('Pendiente: ' + fmtP(p.deuda)) : '', (p.mesesPagados||0) * 10); }
   if(!bloqueado && datos.notas && datos.notas.promedio != null && !datos.notas.preescolar){ const n = datos.notas; stats += stat('Promedio · Periodo ' + n.periodo, Number(n.promedio).toFixed(2).replace('.', ','), n.puesto ? ('Puesto ' + n.puesto + ' en el curso') : 'Primaria', Number(n.promedio) / 5 * 100); }
   let h = '<div class="card"><div class="hero-top">' + (datos.foto ? '<img src="' + datos.foto + '" alt="Foto del estudiante" style="width:58px;height:58px;flex:none;border-radius:50%;object-fit:cover;box-shadow:0 4px 10px rgba(18,86,196,.3)">' : '<div class="avatar">' + esc(iniciales) + '</div>') + '<div><span class="alumno">' + esc(nombre) + '</span><div class="chips"><span class="grado">' + esc(datos.gradoActual||'') + '</span>' + (datos.anio ? '<span class="grado">Año ' + esc(datos.anio) + '</span>' : '') + (datos.pagos ? (bloqueado ? '<span class="chip chip-warn">⚠ Con deuda</span>' : '<span class="chip chip-ok">✔ Al día</span>') : '') + '</div></div></div>'
     + (stats ? '<div class="stats">' + stats + '</div>' : '')
@@ -507,8 +507,7 @@ async function consultar(){
     if(p.deuda > 0) h += '<div class="pago-estado debe">💰 Tienes pendiente <strong>' + fmtP(p.deuda) + '</strong>' + ((p.pendientes && p.pendientes.length) ? ' (' + p.pendientes.map(esc).join(', ') + ')' : '') + '. Recuerda: pagando hasta el <strong>día 10 de cada mes</strong> evitas el recargo por mora.</div>';
     else h += '<div class="pago-estado ok">💙 <strong>¡Estás a paz y salvo!</strong> Gracias por tu puntualidad.</div>';
     h += '<p style="margin:0">Matrícula: ' + (p.matriculaOk ? '<strong>Pagada ✔</strong>' : '<strong>Pendiente</strong> (' + fmtP(p.tarifaMatricula) + ')') + '<br>Pensión mensual: ' + fmtP(p.tarifaPension) + ' · Meses pagados: <strong>' + p.mesesPagados + '</strong> de 10</p>' + barra((p.mesesPagados||0) * 10);
-    if(p.deuda > 0){ h += '<p>Pendiente por pagar: <strong>' + fmtP(p.deuda) + '</strong>' + (p.pendientes && p.pendientes.length ? '<br>Meses pendientes: ' + p.pendientes.map(esc).join(', ') : '') + '</p><p class="nota">Las pensiones se pagan dentro de los primeros 10 días de cada mes. Si ya pagaste y aún aparece pendiente, escríbenos por WhatsApp al 302 285 2745.</p>'; }
-    else { h += '<p style="margin:8px 0 0"><strong>✔ El estudiante se encuentra a paz y salvo.</strong></p>'; }
+    if(p.deuda > 0){ h += '<p class="nota" style="margin:8px 0 0">Si ya pagaste y aún aparece pendiente, escríbenos por WhatsApp al 302 285 2745.</p>'; }
     h += pagoHistorial();
     (function(){
       const ops = [];
@@ -650,7 +649,6 @@ function diaHTML(d, blq){
   }
   if(d.pagos){
     if(d.pagos.deuda > 0) lineas.push('<div class="dia-linea"><span class="dia-ico">💰</span><div><strong>Pensión pendiente:</strong> ' + fmtP(d.pagos.deuda) + ((d.pagos.pendientes && d.pagos.pendientes.length) ? ' (' + d.pagos.pendientes.map(esc).join(', ') + ')' : '') + '. Tienes hasta el día 10 de cada mes para pagar sin recargo.</div></div>');
-    else lineas.push('<div class="dia-linea"><span class="dia-ico">💙</span><div><strong>Pagos al día.</strong> ¡Gracias por tu puntualidad!</div></div>');
   }
   if(Array.isArray(d.novedades) && d.novedades.length){
     const nv = d.novedades.slice().sort((a, b) => (b.ts || 0) - (a.ts || 0))[0];
