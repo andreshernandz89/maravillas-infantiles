@@ -405,6 +405,13 @@ async function consultar(){
       else if(rp.status === 401 || rp.status === 403) estadoConsulta = 'permiso';
     }catch(ep){ proceso = null; }
   }catch(e){ estadoConsulta = 'red'; }
+  /* (2026-12-07) Si el estudiante tiene proceso 2027, PROCESO_ACTUAL debe quedar cargado
+     SIEMPRE: en la vista del estudiante (cuando hay consulta Y proceso, el caso de los
+     ANTIGUOS) las tarjetas del proceso se muestran igual, pero PROCESO_ACTUAL solo se
+     asignaba en la rama de aspirantes sin consulta — al firmar o enviar, la página
+     respondía «Vuelve a consultar el documento del estudiante» y no enviaba nada
+     (caso Eliana Rosales, acudiente de Kristyn Viloria). */
+  if(proceso){ PROCESO_ACTUAL = proceso; DOC_CONSULTADO = ($('doc').value || '').trim(); }
   if(btn){ btn.disabled = false; btn.textContent = 'Consultar'; }
   if(!datos && !proceso){
     if(estadoConsulta === 'red'){ err.innerHTML = '<div class="error">No pudimos conectarnos con el colegio. Revisa tu conexión a internet e inténtalo de nuevo.</div>'; return; }
