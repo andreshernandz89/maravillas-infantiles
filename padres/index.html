@@ -87,6 +87,11 @@
   .card.compacta .intro{font-size:.9rem;line-height:1.4;margin:0}
   .card.compacta .btn-pri{min-height:47px;margin-top:9px;font-size:.97rem;padding:11px 18px}
   .card.compacta .btn-salir{padding:7px 14px;font-size:.88rem}
+  .fila-doble .card{padding:12px 14px;border-radius:20px;margin-bottom:12px}
+  .fila-doble .card h2{font-size:.95rem;margin:0 0 2px}
+  .fila-doble .card .intro{font-size:.84rem;line-height:1.35}
+  .fila-doble .btn-pri{min-height:40px;padding:9px 16px;font-size:.9rem;margin-top:8px}
+  .fila-doble .btn-salir{padding:6px 12px;font-size:.82rem}
   footer{position:relative;z-index:1;text-align:center;color:#6B7D94;font-size:.88rem;padding:8px 10px 26px}
   footer .wa{display:inline-block;margin-top:8px;background:#1EB85A;color:#fff;font-weight:800;text-decoration:none;padding:10px 18px;border-radius:999px;box-shadow:0 4px 10px rgba(30,184,90,.3)}
   .desp-cab{display:flex;align-items:center;justify-content:space-between;gap:10px;cursor:pointer;user-select:none}
@@ -1179,7 +1184,10 @@ async function elegirAnioConsulta(anio){
       + '<p style="margin:4px 0"><strong>' + esc(((d.apellidos || '') + ' ' + (d.nombres || '')).trim()) + '</strong> tiene su cupo asegurado en el grado <strong>' + esc(proxE.grado || '') + '</strong> para el año lectivo ' + esc(proxE.anio) + '.</p>'
       + '<p class="nota" style="margin-top:8px">Cuando el año lectivo comience, aquí mismo podrás consultar sus notas, asistencia y pensiones del ' + esc(proxE.anio) + '.</p></div>';
     const resE = document.getElementById('resultado');
-    if(resE) resE.innerHTML = (PROCESO_ACTUAL && !procesoYaCompleto(PROCESO_ACTUAL) ? procesoHTML(PROCESO_ACTUAL) + firmaAutorizacionHTML(PROCESO_ACTUAL) + firmaContratoHTML(PROCESO_ACTUAL) : '') + selectorAniosHTML(d) + card;
+    const fakeProx = { tareas: [], novedades: [1], pagos: {}, calendario: [1] };
+    const stubsProx = ['sec-tareas', 'sec-novedades', 'sec-justificar', 'sec-pagos', 'sec-certs', 'sec-eventos', 'sec-manual', 'sec-documentos'].map(idS => '<div class="card" id="' + idS + '" style="display:none"><p style="margin:0">📅 Esta información estará disponible cuando comience el año lectivo ' + esc(proxE.anio) + '.</p></div>').join('');
+    if(resE) resE.innerHTML = (PROCESO_ACTUAL && !procesoYaCompleto(PROCESO_ACTUAL) ? procesoHTML(PROCESO_ACTUAL) + firmaAutorizacionHTML(PROCESO_ACTUAL) + firmaContratoHTML(PROCESO_ACTUAL) : '') + selectorAniosHTML(d) + card + botonesHTML(fakeProx) + stubsProx;
+    MOD_ACTIVO = null;
     return;
   }
   const rec = HISTORIAL_ACTUAL && HISTORIAL_ACTUAL[anio];
