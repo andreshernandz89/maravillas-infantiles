@@ -1097,7 +1097,7 @@ function nombresEnMayuscula(){
   const up = v => (typeof v === 'string' && v) ? v.toUpperCase() : v;
   (DB.estudiantes || []).forEach(e => { if(!e) return; e.nombre = up(e.nombre); if(e.datos) e.datos.acudiente = up(e.datos.acudiente); });
 }
-function aplicarDatosNube(datos){ if (typeof MODO_ARCHIVO !== 'undefined' && MODO_ARCHIVO) return; NUBE_YA_APLICO = true; DB = datos; if(!Array.isArray(DB.tareas)) DB.tareas = []; saneamientoNube(); nombresEnMayuscula(); if(typeof respaldoAutomatico === 'function') respaldoAutomatico(); if(typeof fusionarPagosWallet === 'function') fusionarPagosWallet(); if(typeof sincronizarConsulta2027 === 'function') sincronizarConsulta2027(false); if(typeof programarSyncConsultaAuto === 'function') programarSyncConsultaAuto(); guardarCopiaLocal(); const d = dbParaNube(); CLAVES_NUBE.forEach(k=>{ hashNube[k] = hashDe(d[k]); }); }
+function aplicarDatosNube(datos){ if (typeof MODO_ARCHIVO !== 'undefined' && MODO_ARCHIVO) return; NUBE_YA_APLICO = true; DB = datos; if(!Array.isArray(DB.tareas)) DB.tareas = []; saneamientoNube(); nombresEnMayuscula(); if(typeof respaldoAutomatico === 'function') respaldoAutomatico(); if(typeof autoArchivarAnioAnterior === 'function') autoArchivarAnioAnterior(); if(typeof fusionarPagosWallet === 'function') fusionarPagosWallet(); if(typeof sincronizarConsulta2027 === 'function') sincronizarConsulta2027(false); if(typeof programarSyncConsultaAuto === 'function') programarSyncConsultaAuto(); guardarCopiaLocal(); const d = dbParaNube(); CLAVES_NUBE.forEach(k=>{ hashNube[k] = hashDe(d[k]); }); }
 let MATRI = {}, MATRI_ACTIVO = false, MATRI_SEL = '';
 let CERTSOL = {}, CERTSOL_ACTIVO = false;
 const PRECIO_CERT = 12000;
@@ -2577,6 +2577,33 @@ async function respaldoAutomatico(){
     const ref = FB_DB.ref('archivos/respaldos/' + mes);
     const s = await ref.once('value');
     if(!s.exists()) await ref.set({ ts: Date.now(), por: p.nombre, datos: dbParaNube() });
+  }catch(e){}
+}
+let ARCHIVO_AUTO_HECHO = false;
+/* Si el año anterior no quedó archivado al cambiar de año, lo restaura SOLO desde el respaldo
+   mensual de ese año (sin botones ni intervención): la información de los años anteriores
+   siempre permanece disponible en la plataforma y en la consulta de los padres. */
+async function autoArchivarAnioAnterior(){
+  try{
+    if(ARCHIVO_AUTO_HECHO) return;
+    if(!FB_DB || (typeof MODO_ARCHIVO !== 'undefined' && MODO_ARCHIVO) || (typeof SIMULANDO !== 'undefined' && SIMULANDO)) return;
+    const p = perfilActual(); if(!p || p.rol !== 'owner') return;
+    ARCHIVO_AUTO_HECHO = true;
+    const anioAct = anioDe(DB); const prev = anioAct - 1; if(!prev || prev < 2020) return;
+    const sArch = await FB_DB.ref('archivos/' + prev).once('value');
+    if(sArch.exists()) return;
+    const sRes = await FB_DB.ref('archivos/respaldos').once('value');
+    const v = sRes.val() || {};
+    const meses = Object.keys(v).filter(k => /^\d{4}-\d{2}$/.test(k) && k.indexOf(prev + '-') === 0).sort().reverse();
+    for(const mes of meses){
+      const datos = (v[mes] || {}).datos;
+      if(datos && datos.estudiantes && datos.instituto && String(datos.instituto.anio) === String(prev)){
+        await FB_DB.ref('archivos/' + prev).set(datos);
+        if(typeof poblarFiltroAnio === 'function') poblarFiltroAnio();
+        if(typeof sincronizarConsulta2027 === 'function') sincronizarConsulta2027();
+        break;
+      }
+    }
   }catch(e){}
 }
 async function renderRespaldoInfo(){
