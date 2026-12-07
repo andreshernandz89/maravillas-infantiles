@@ -1530,9 +1530,9 @@ function etapaDe(m){
 /* URL de la Consulta para Padres de ESTA instalación. Se usa en la bienvenida de Matriculados. */
 const URL_PADRES = 'https://maravillasinfantiles.com/padres';
 /* Documentos requeridos según el grado SOLICITADO en la matrícula (lista oficial por nivel). */
-function matriDocsReqDeGrado(grado){
+function matriDocsReqDeGrado(grado, esAntiguo){
   const nivel = nivelPorNombreCurso(grado);
-  return nivel === 'PRIMARIA' ? DOCS_REQ_PRIMARIA : (nivel === 'PREESCOLAR' ? DOCS_REQ_PREESCOLAR : []);
+  return listaDocsReq(nivel, !!esAntiguo);
 }
 function matriNivelTxtDeGrado(grado){
   const nivel = nivelPorNombreCurso(grado);
@@ -1571,13 +1571,13 @@ function matriDocsPendientesTxt(m){
     firmaCon: matriFirmaEstadoDe(m, 'Contrato de matrícula (firmado)')
   };
 }
-function matriAvisoTexto(etapa, nombreEst, grado, inst, acceso, pend){
+function matriAvisoTexto(etapa, nombreEst, grado, inst, acceso, pend, esAntiguo){
   const nom = nombreEst || 'su hijo(a)';
   const gTxt = grado ? ('el grado ' + grado) : 'el grado solicitado';
   const asunto = 'Proceso de admisión 2027 de ' + nom + ' — ' + inst;
   let cuerpo, wa;
   if(etapa === 'PROCESO'){
-    const reqT = matriDocsReqDeGrado(grado);
+    const reqT = matriDocsReqDeGrado(grado, esAntiguo);
     const linT = ['Hola, familia de ' + nom + ':', '',
       'El proceso de admisión de ' + nom + ' para ' + gTxt + ' (año 2027) está en revisión por parte del colegio.', '',
       'Para avanzar en el proceso, por favor suban los documentos requeridos en la plataforma para padres:', URL_PADRES,
@@ -1631,7 +1631,7 @@ function matriAvisoTexto(etapa, nombreEst, grado, inst, acceso, pend){
 }
 /* Plantilla visual de los correos de admisión: la institución en grande
  * (logo y nombre), las 4 etapas con la actual destacada y un solo botón. */
-function matriAvisoHTML(etapa, nombreEst, grado, inst, acceso, pend){
+function matriAvisoHTML(etapa, nombreEst, grado, inst, acceso, pend, esAntiguo){
   const nom = esc(nombreEst || 'su hijo(a)');
   const gTxt = esc(grado ? ('el grado ' + grado) : 'el grado solicitado');
   const color = (getComputedStyle(document.documentElement).getPropertyValue('--primario') || '#0f47b8').trim() || '#0f47b8';
@@ -1640,7 +1640,7 @@ function matriAvisoHTML(etapa, nombreEst, grado, inst, acceso, pend){
   let titulo, parrafos, boton;
   if(etapa === 'PROCESO'){
     titulo = 'El proceso está en revisión';
-    const reqH = matriDocsReqDeGrado(grado);
+    const reqH = matriDocsReqDeGrado(grado, esAntiguo);
     parrafos = ['Hola, familia de <strong>' + nom + '</strong>:', 'El proceso de admisión de <strong>' + nom + '</strong> para <strong>' + gTxt + '</strong> (año 2027) está en revisión por parte del colegio.',
       'Para avanzar en el proceso, suban los <strong>documentos requeridos</strong> en la plataforma para padres (con el botón de abajo): allí verán la lista y podrán enviar cada documento.' + (reqH.length ? '<br><br><strong>Documentos requeridos' + (matriNivelTxtDeGrado(grado) ? ' (' + esc(matriNivelTxtDeGrado(grado)) + ')' : '') + ':</strong><br>' + reqH.map(d => '• ' + esc(d)).join('<br>') : ''),
       'Les avisaremos en cuanto haya novedades.'];
@@ -1705,7 +1705,7 @@ function matriTarjetaHTML(m){
   const tel = telWhatsApp(a.telefono);
   const inst = (DB.instituto && DB.instituto.nombre) || 'el colegio';
   const accesoU = matriAccesoDe(m);
-  const aviso = matriAvisoTexto(etapa, ((e.nombres || '') + ' ' + (e.apellidos || '')).trim(), m.grado || '', inst, accesoU, matriDocsPendientesTxt(m));
+  const aviso = matriAvisoTexto(etapa, ((e.nombres || '') + ' ' + (e.apellidos || '')).trim(), m.grado || '', inst, accesoU, matriDocsPendientesTxt(m), esAct);
   const correoLimpio = String(e.correo || '').trim().replace(/["<>]/g, '');
   const correoHref = correoLimpio ? 'mailto:' + correoLimpio + '?subject=' + encodeURIComponent(aviso.asunto) + '&body=' + encodeURIComponent(aviso.cuerpo) : '';
   const waHref = tel ? 'https://wa.me/' + tel + '?text=' + encodeURIComponent(aviso.wa) : '';
@@ -1844,10 +1844,32 @@ function pintarMatriTablero(){
    Es de mejor esfuerzo: si falla, NUNCA debe romper el trabajo de secretaría. */
 /* Documentos del ASPIRANTE (matrícula que aún no es estudiante): la lista requerida sale del
    grado solicitado y los archivos ya guardados por el colegio viven en m.documentos. */
+/* Documentos que cuentan para una matrícula: los guardados en la propia matrícula MÁS los
+   guardados en la ficha del estudiante con el mismo número de documento. Los envíos del
+   acudiente se pueden atender desde «Documentos recibidos» y quedan guardados en la FICHA
+   (no en la matrícula); sin esta unión, la tarjeta de la matrícula los mostraba como si
+   nunca hubieran llegado (caso Kristyn Viloria, 2026-12-07: 5 documentos en su ficha y la
+   matrícula marcaba 0/8). Cada entrada lleva _enFicha y _idx (su índice en su lista de
+   origen) para poder abrir el archivo desde donde esté. */
+function matriDocsTodosDe(m){
+  const docs = (Array.isArray(m.documentos) ? m.documentos : []).map((d, i) => Object.assign({}, d, { _enFicha: false, _idx: i }));
+  const docN = normDocMatricula((m.estudiante || {}).docNumero || '');
+  if(docN && typeof DB !== 'undefined' && Array.isArray(DB.estudiantes)){
+    const est = DB.estudiantes.find(x => x.datos && normDocMatricula(x.datos.docNumero || '') === docN);
+    if(est && Array.isArray(est.documentos)) est.documentos.forEach((d, i) => { if(!docs.some(x => (x.categoria || '') === (d.categoria || '') && (x.nombre || '') === (d.nombre || ''))) docs.push(Object.assign({}, d, { _enFicha: true, _idx: i })); });
+  }
+  return docs;
+}
+function matriVerDocEnFicha(docN, i){
+  const est = (typeof DB !== 'undefined' && Array.isArray(DB.estudiantes)) ? DB.estudiantes.find(x => x.datos && normDocMatricula(x.datos.docNumero || '') === docN) : null;
+  const d = est && Array.isArray(est.documentos) ? est.documentos[i] : null;
+  if(d && d.b64) abrirB64(d.nombre || 'documento', d.tipo || '', d.b64);
+  else alert('No se encontró el archivo en la ficha del estudiante.');
+}
 function matriDocsRequeridosDe(m){
-  const lista = matriDocsReqDeGrado(m.grado || '');
-  const docs = Array.isArray(m.documentos) ? m.documentos : [];
-  return lista.map(nombre => ({ nombre: nombre, ok: docs.some(d => d.categoria === nombre) }));
+  const lista = matriDocsReqDeGrado(m.grado || '', m.tramite === 'ACTUALIZACION');
+  const docs = matriDocsTodosDe(m);
+  return lista.map(nombre => ({ nombre: nombre, ok: docCumple(docs, nombre) }));
 }
 /* Estados de los envíos de documentos del aspirante para publicar a los padres (SOLO estados y
    nombres de archivo, sin contenido): los del buzón en vivo + los resueltos guardados en m.docsEnvios. */
@@ -1862,7 +1884,7 @@ function matriEnviosDocsDe(m){
   }
   (Array.isArray(m.docsEnvios) ? m.docsEnvios : []).forEach(x => { if(x && (x.ts || 0) && !porTs[x.ts]) porTs[x.ts] = { ts: x.ts || 0, estado: x.estado || 'PENDIENTE', tsResolucion: x.tsResolucion || 0, categoria: x.categoria || 'Documentos', archivos: Array.isArray(x.archivos) ? x.archivos : [] }; });
   const catsGuardadas = {};
-  (Array.isArray(m.documentos) ? m.documentos : []).forEach(d => { catsGuardadas[d.categoria || ''] = true; });
+  matriDocsTodosDe(m).forEach(d => { const c = d.categoria || ''; catsGuardadas[c] = true; Object.keys(DOC_CATEGORIA_ALIAS).forEach(k => { if(k === c) (DOC_CATEGORIA_ALIAS[k] || []).forEach(a => { catsGuardadas[a] = true; }); else if((DOC_CATEGORIA_ALIAS[k] || []).indexOf(c) >= 0) catsGuardadas[k] = true; }); });
   return Object.keys(porTs).map(k => porTs[k]).sort((a, b) => a.ts - b.ts)
     .map(x => (x.estado === 'ATENDIDA' && !catsGuardadas[x.categoria || ''] ? Object.assign({}, x, { estado: 'RETIRADO' }) : x));
 }
@@ -2615,7 +2637,7 @@ function consultaRecordArchivo(e, snap, anio){
     gradoActual: cSnap.nombre || '', anio: String(anio),
     notas: blqS ? null : notasParaPadresSnap(e, snap), asistencia: blqS ? null : asistenciaParaPadresSnap(e, snap), pagos: pgS, bloqueado: blqS, calendario: calendarioParaPadres(),
     manualHtml: MANUAL_CONVIVENCIA_HTML, genero: e.datos.genero || '', nequiCert: (DB.instituto || {}).nequiCert || '', precioCert: precioCertificado(),
-    foto: e.foto || '', documentos: documentosParaPadres(e), enviosDocs: [], docsRequeridos: (function(){ const nivel = nivelPorNombreCurso(cSnap.nombre); const lista = nivel === 'PRIMARIA' ? DOCS_REQ_PRIMARIA : (nivel === 'PREESCOLAR' ? DOCS_REQ_PREESCOLAR : []); const ds = Array.isArray(e.documentos) ? e.documentos : []; return lista.map(nombre => ({ nombre: nombre, ok: ds.some(d => d.categoria === nombre) })); })(),
+    foto: e.foto || '', documentos: documentosParaPadres(e), enviosDocs: [], docsRequeridos: (function(){ const nivel = nivelPorNombreCurso(cSnap.nombre); const lista = listaDocsReq(nivel, esEstudianteAntiguo(e)); const ds = Array.isArray(e.documentos) ? e.documentos : []; return lista.map(nombre => ({ nombre: nombre, ok: docCumple(ds, nombre) })); })(),
     utiles: null
   };
 }
@@ -2797,8 +2819,8 @@ async function matriAvisarCorreoAuto(id, etapa){
     let accesoAviso = matriAccesoDe(m);
     if (!accesoAviso){ try{ await sincronizarConsulta2027(true); }catch(errSync){} accesoAviso = matriAccesoDe(m); }
     const pend = matriDocsPendientesTxt(m);
-    const aviso = matriAvisoTexto(etapa, nombreEst, m.grado || '', inst, accesoAviso, pend);
-    const resp = await correoEnviarPlataforma(para, aviso.asunto, aviso.cuerpo, matriAvisoHTML(etapa, nombreEst, m.grado || '', inst, accesoAviso, pend));
+    const aviso = matriAvisoTexto(etapa, nombreEst, m.grado || '', inst, accesoAviso, pend, m.tramite === 'ACTUALIZACION');
+    const resp = await correoEnviarPlataforma(para, aviso.asunto, aviso.cuerpo, matriAvisoHTML(etapa, nombreEst, m.grado || '', inst, accesoAviso, pend, m.tramite === 'ACTUALIZACION'));
     if (!resp || !resp.ok) throw new Error((resp && resp.error) || 'El puente no respondió.');
     const ts = Date.now();
     const avisos = Object.assign({}, m.avisosCorreo || {}); avisos[etapa] = ts;
@@ -2848,13 +2870,14 @@ function matriDocsModal(mid){
   const e = m.estudiante || {};
   const nombre = (((e.apellidos || '') + ' ' + (e.nombres || '')).trim()) || '—';
   const req = matriDocsRequeridosDe(m);
-  const docs = Array.isArray(m.documentos) ? m.documentos : [];
+  const docs = matriDocsTodosDe(m);
+  const docNM = normDocMatricula(e.docNumero || '');
   const porRev = {};
   matriDocsPadresDe(m).forEach(sv => { porRev[sv.categoria || ''] = sv; });
   let nMont = 0;
   const filas = req.map(r => {
-    const gi = docs.findIndex(d => (d.categoria || '') === r.nombre);
-    if(gi >= 0){ nMont++; return '<div style="display:flex;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid #eef2f9"><span>✔</span><div style="flex:1;min-width:0"><strong>' + esc(r.nombre) + '</strong><div class="ayuda">Guardado · ' + esc(docs[gi].nombre || '') + '</div></div><button class="btn btn-sec mini" onclick="matriVerDocGuardado(\'' + mid + '\',' + gi + ')">Ver</button></div>'; }
+    const gi = docs.findIndex(d => docCategoriaVale(d.categoria || '', r.nombre));
+    if(gi >= 0){ nMont++; const dg = docs[gi]; const verBtn = dg._enFicha ? '<button class="btn btn-sec mini" onclick="matriVerDocEnFicha(\'' + docNM + '\',' + dg._idx + ')">Ver</button>' : '<button class="btn btn-sec mini" onclick="matriVerDocGuardado(\'' + mid + '\',' + dg._idx + ')">Ver</button>'; return '<div style="display:flex;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid #eef2f9"><span>✔</span><div style="flex:1;min-width:0"><strong>' + esc(r.nombre) + '</strong><div class="ayuda">Guardado · ' + esc(dg.nombre || '') + (dg._enFicha ? ' · en la ficha del estudiante' : '') + '</div></div>' + verBtn + '</div>'; }
     const env = porRev[r.nombre];
     if(env){ nMont++; const arch = (env.adjuntos || []).map(a => a.nombre || 'archivo').join(', '); return '<div style="display:flex;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid #eef2f9"><span>🕐</span><div style="flex:1;min-width:0"><strong>' + esc(r.nombre) + '</strong><div class="ayuda">Enviado, por revisar' + (arch ? ' · ' + esc(arch) : '') + '</div></div></div>'; }
     return '<div style="display:flex;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid #eef2f9"><span>⬜</span><div style="flex:1;min-width:0"><strong>' + esc(r.nombre) + '</strong><div class="ayuda">Pendiente: la familia aún no lo envía</div></div></div>';
@@ -3707,8 +3730,29 @@ function cerrarFicha(){ $('card-ficha').classList.add('hidden'); FICHA_ID = null
 const DOC_MAX_BYTES = 2 * 1024 * 1024;
 const DOC_MAX_N = 20;
 function sincronizarConsultaTrasDocs(){ if(typeof sincronizarConsulta2027 === 'function'){ try{ sincronizarConsulta2027(true); }catch(e){} } }
-const DOCS_REQ_PREESCOLAR = ['Certificado EPS', 'Certificado de vacunas', 'Registro civil', 'Cédula de ciudadanía del padre y la madre'];
+const DOCS_REQ_PREESCOLAR = ['Certificado EPS', 'Certificado de vacunas', 'Documento de Identidad', 'Cédula de ciudadanía del padre y la madre'];
 const DOCS_REQ_PRIMARIA = DOCS_REQ_PREESCOLAR.concat(['Retiro SIMAT', 'Último boletín cursado', 'Observador del estudiante', 'Certificado de convivencia']);
+/* Reglas de Andres (2026-12-07): (1) a los estudiantes ANTIGUOS no se les piden los documentos
+   extra de Primaria (Retiro SIMAT, último boletín cursado, observador del estudiante,
+   certificado de convivencia): esos son solo para estudiantes NUEVOS que vienen de otro
+   colegio; al antiguo solo se le piden los documentos base. (2) «Registro civil» se llama
+   ahora «Documento de Identidad»; los archivos ya guardados como «Registro civil» o
+   «Tarjeta de identidad» siguen contando como ese documento. */
+const DOC_CATEGORIA_ALIAS = { 'Documento de Identidad': ['Registro civil', 'Tarjeta de identidad'] };
+function docCategoriaVale(cat, nombre){ return cat === nombre || (DOC_CATEGORIA_ALIAS[nombre] || []).indexOf(cat) >= 0; }
+function docCumple(docs, nombre){ return (Array.isArray(docs) ? docs : []).some(d => docCategoriaVale(d.categoria || '', nombre)); }
+function listaDocsReq(nivel, esAntiguo){
+  if(nivel === 'PRIMARIA') return esAntiguo ? DOCS_REQ_PREESCOLAR : DOCS_REQ_PRIMARIA;
+  if(nivel === 'PREESCOLAR') return DOCS_REQ_PREESCOLAR;
+  return [];
+}
+function esEstudianteAntiguo(e){
+  try{
+    const docN = normDocMatricula((e && e.datos || {}).docNumero || '');
+    if(!docN || typeof MATRI === 'undefined' || !MATRI) return false;
+    return Object.keys(MATRI).some(id => { const m = MATRI[id]; return m && m.tramite === 'ACTUALIZACION' && normDocMatricula((m.estudiante || {}).docNumero || '') === docN; });
+  }catch(err){ return false; }
+}
 function nivelPorNombreCurso(nombre){
   const n = normNombre(nombre || '');
   if(n === 'PARVULO' || n === 'PRE-JARDIN' || n === 'PRE JARDIN' || n === 'JARDIN' || n === 'TRANSICION') return 'PREESCOLAR';
@@ -3717,9 +3761,9 @@ function nivelPorNombreCurso(nombre){
 }
 function docsRequeridosDe(e){
   const nivel = nivelPorNombreCurso((cursoDe(e.cursoId) || {}).nombre);
-  const lista = nivel === 'PRIMARIA' ? DOCS_REQ_PRIMARIA : (nivel === 'PREESCOLAR' ? DOCS_REQ_PREESCOLAR : []);
+  const lista = listaDocsReq(nivel, esEstudianteAntiguo(e));
   const docs = Array.isArray(e.documentos) ? e.documentos : [];
-  return lista.map(nombre => ({ nombre: nombre, ok: docs.some(d => d.categoria === nombre) }));
+  return lista.map(nombre => ({ nombre: nombre, ok: docCumple(docs, nombre) }));
 }
 function docsCompletitud(e){
   const req = docsRequeridosDe(e); if(!req.length) return null;
@@ -3996,7 +4040,7 @@ function renderFichaDocumentos(){
     const nOk = req.filter(r => r.ok).length;
     h += '<p style="margin:2px 0 6px"><strong>📋 Documentos requeridos: ' + nOk + ' de ' + req.length + '</strong> <span class="ayuda" style="margin:0">(según el nivel del estudiante; cada documento se sube en su ranura)</span></p>';
     h += '<div class="scroll"><table><thead><tr><th>Documento requerido</th><th>Estado</th><th>Archivo(s)</th><th style="width:130px">Acción</th></tr></thead><tbody>' + req.map((r, idx) => {
-      const ds = docs.filter(d => d.categoria === r.nombre);
+      const ds = docs.filter(d => docCategoriaVale(d.categoria || '', r.nombre));
       return '<tr><td>' + esc(r.nombre) + '</td><td>' + (r.ok ? '<strong style="color:#1a8f3c">✔ CARGADO</strong>' : '<strong style="color:#b97d10">PENDIENTE</strong>') + '</td><td>' + (ds.length ? ds.map(d => (String(d.tipo || '').indexOf('image/') === 0 ? '🖼 ' : '📄 ') + '<a href="#" onclick="fichaVerDocumento(\'' + d.id + '\');return false">' + esc(d.nombre || 'documento') + '</a> (' + fmtTamDoc(d.b64) + ')' + (edita ? ' <button class="btn rojo mini" onclick="fichaEliminarDocumento(\'' + d.id + '\')" title="Quitar este archivo">✕</button>' : '')).join('<br>') : '—') + '</td><td>' + (edita ? '<input type="file" id="slot-file-' + idx + '" class="hidden" multiple accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.txt" onchange="fichaSubirASlot(' + idx + ', this)"><button class="btn mini" onclick="document.getElementById(\'slot-file-' + idx + '\').click()">' + (r.ok ? 'Agregar otro' : '⬆ Subir') + '</button>' : '') + '</td></tr>';
     }).join('') + '</tbody></table></div>';
   }
@@ -7050,11 +7094,11 @@ async function matriAvisarCorreo(id){
   const nombreEst = ((e.nombres || '') + ' ' + (e.apellidos || '')).trim();
   let accesoAviso = matriAccesoDe(m);
   if(!accesoAviso){ try{ await sincronizarConsulta2027(true); }catch(eSync){} accesoAviso = matriAccesoDe(m); }
-  const aviso = matriAvisoTexto(etapa, nombreEst, m.grado || '', inst, accesoAviso, matriDocsPendientesTxt(m));
+  const aviso = matriAvisoTexto(etapa, nombreEst, m.grado || '', inst, accesoAviso, matriDocsPendientesTxt(m), m.tramite === 'ACTUALIZACION');
   const desde = (DB.instituto && DB.instituto.nombre) || 'el colegio';
   if(!confirm('Se enviará este correo a nombre de ' + desde + ' a ' + para + ':\n\nAsunto: ' + aviso.asunto + '\n\n' + aviso.cuerpo + '\n\n¿Enviar ahora?')) return;
   try{
-    const resp = await correoEnviarPlataforma(para, aviso.asunto, aviso.cuerpo, matriAvisoHTML(etapa, nombreEst, m.grado || '', inst, accesoAviso, matriDocsPendientesTxt(m)));
+    const resp = await correoEnviarPlataforma(para, aviso.asunto, aviso.cuerpo, matriAvisoHTML(etapa, nombreEst, m.grado || '', inst, accesoAviso, matriDocsPendientesTxt(m), m.tramite === 'ACTUALIZACION'));
     if(!resp || !resp.ok) throw new Error((resp && resp.error) || 'El puente no respondió.');
     const marca = { etapa: etapa, ts: Date.now() };
     const avisosM = Object.assign({}, m.avisosCorreo || {}); avisosM[etapa] = marca.ts;
