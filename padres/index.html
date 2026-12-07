@@ -394,7 +394,7 @@ async function consultar(){
       else if(r.status === 401 || r.status === 403) estadoConsulta = 'permiso';
       if(datos){
         DATOS_BASE = datos;
-        if(datos.proxAnio && !ANIO_ELEGIDO) ANIO_ELEGIDO = String(datos.proxAnio.anio); // Si ya está matriculado en el año próximo, la consulta abre en ese año (orden de Andres, 2026-12-07)
+        if(!ANIO_ELEGIDO){ const sDef = anioSiguienteDe(datos); if(sDef) ANIO_ELEGIDO = sDef; } // Terminado el 2026, la consulta abre en el 2027 para todos los estudiantes de ese año (orden de Andres, 2026-12-07)
         HISTORIAL_ACTUAL = {};
         if(datos.anio) HISTORIAL_ACTUAL[String(datos.anio)] = datos;
         if(datos.historial) Object.keys(datos.historial).forEach(a => { HISTORIAL_ACTUAL[a] = datos.historial[a]; });
@@ -584,7 +584,7 @@ async function consultar(){
     + '<button class="btn-pri" onclick="enviarDocumentos()">Enviar documentos</button><div id="docs-msg"></div><input type="file" id="docs-files-ranura" style="display:none" multiple accept="image/*,.pdf" onchange="enviarArchivosRanura(this)">'
     + '</div></div>';
 
-  if(!DATOS_FORZADOS && DATOS_ACTUAL && DATOS_ACTUAL.proxAnio && String(ANIO_ELEGIDO || '') === String(DATOS_ACTUAL.proxAnio.anio)){ elegirAnioConsulta(ANIO_ELEGIDO); return; }
+  if(!DATOS_FORZADOS && DATOS_ACTUAL && String(ANIO_ELEGIDO || '') !== '' && String(ANIO_ELEGIDO) === String(anioSiguienteDe(DATOS_BASE || DATOS_ACTUAL))){ elegirAnioConsulta(ANIO_ELEGIDO); return; }
   res.innerHTML = (proceso && !procesoYaCompleto(proceso) ? procesoHTML(proceso) + firmaAutorizacionHTML(proceso) + firmaContratoHTML(proceso) : '') + selectorAniosHTML(datos) + h;
   pintarSesion();
   MOD_ACTIVO = null;
@@ -1155,36 +1155,50 @@ async function enviarDocumentosAspLista(files, categoria){
     pon('No pudimos enviar tu documento en este momento. Escríbenos por WhatsApp al 302 285 2745 y te ayudamos.');
   }
 }
+function anioSiguienteDe(d){
+  // Año siguiente que la consulta muestra por defecto: el del ciclo de matrícula vigente (2027)
+  // para los estudiantes del año que acaba de terminar (2026), estén o no matriculados todavía.
+  if(!d) return null;
+  if(d.proxAnio) return String(d.proxAnio.anio);
+  return Number(d.anio || 0) === 2026 ? '2027' : null;
+}
 function selectorAniosHTML(datos){
   if(!HISTORIAL_ACTUAL) return '';
   const prox = (DATOS_BASE && DATOS_BASE.proxAnio) || (DATOS_ACTUAL && DATOS_ACTUAL.proxAnio) || (datos && datos.proxAnio) || null;
+  const sigAnio = prox ? String(prox.anio) : anioSiguienteDe(DATOS_BASE || datos);
   const anios = Object.keys(HISTORIAL_ACTUAL).filter(a => /^\d{4}$/.test(a)).sort().reverse();
-  if(anios.length < 2 && !prox) return '';
+  if(anios.length < 2 && !sigAnio) return '';
   const elegido = ANIO_ELEGIDO || String((datos && datos.anio) || '');
   let h = '<div class="card" style="padding:12px 16px"><strong>📅 Año a consultar:</strong> <span style="display:inline-flex;gap:6px;flex-wrap:wrap;margin-left:6px;vertical-align:middle">';
   anios.forEach(a => {
     const on = a === elegido;
     h += '<button type="button" onclick="elegirAnioConsulta(\'' + a + '\')" style="border:1.5px solid #2f6fed;border-radius:999px;padding:5px 14px;font-weight:700;cursor:pointer;' + (on ? 'background:#2f6fed;color:#fff' : 'background:#fff;color:#2f6fed') + '">' + a + '</button>';
   });
-  if(prox && anios.indexOf(String(prox.anio)) < 0){
-    const onP = String(prox.anio) === String(elegido);
-    h += '<button type="button" onclick="elegirAnioConsulta(\'' + prox.anio + '\')" style="border:1.5px solid #1e9e62;border-radius:999px;padding:5px 14px;font-weight:700;cursor:pointer;' + (onP ? 'background:#1e9e62;color:#fff' : 'background:#fff;color:#1e9e62') + '">' + prox.anio + '</button>';
+  if(sigAnio && anios.indexOf(sigAnio) < 0){
+    const onP = sigAnio === String(elegido);
+    h += '<button type="button" onclick="elegirAnioConsulta(\'' + sigAnio + '\')" style="border:1.5px solid #1e9e62;border-radius:999px;padding:5px 14px;font-weight:700;cursor:pointer;' + (onP ? 'background:#1e9e62;color:#fff' : 'background:#fff;color:#1e9e62') + '">' + sigAnio + '</button>';
   }
   return h + '</span></div>';
 }
 async function elegirAnioConsulta(anio){
   ANIO_ELEGIDO = anio;
   const proxE = (DATOS_BASE && DATOS_BASE.proxAnio) || (DATOS_ACTUAL && DATOS_ACTUAL.proxAnio);
-  if(proxE && String(anio) === String(proxE.anio)){
+  const sigE = proxE ? String(proxE.anio) : anioSiguienteDe(DATOS_BASE || DATOS_ACTUAL);
+  if(sigE && String(anio) === sigE){
     DATOS_FORZADOS = null;
     const d = DATOS_BASE || DATOS_ACTUAL;
-    const card = '<div class="card" style="text-align:center;padding:26px 18px"><div style="font-size:2.4rem">🎓</div>'
+    const card = proxE
+      ? '<div class="card" style="text-align:center;padding:26px 18px"><div style="font-size:2.4rem">🎓</div>'
       + '<h2 style="margin:8px 0 4px">¡Ya está matriculado para el ' + esc(proxE.anio) + '!</h2>'
       + '<p style="margin:4px 0"><strong>' + esc(((d.apellidos || '') + ' ' + (d.nombres || '')).trim()) + '</strong> tiene su cupo asegurado en el grado <strong>' + esc(proxE.grado || '') + '</strong> para el año lectivo ' + esc(proxE.anio) + '.</p>'
-      + '<p class="nota" style="margin-top:8px">Cuando el año lectivo comience, aquí mismo podrás consultar sus notas, asistencia y pensiones del ' + esc(proxE.anio) + '.</p></div>';
+      + '<p class="nota" style="margin-top:8px">Cuando el año lectivo comience, aquí mismo podrás consultar sus notas, asistencia y pensiones del ' + esc(proxE.anio) + '.</p></div>'
+      : '<div class="card" style="text-align:center;padding:26px 18px"><div style="font-size:2.4rem">📋</div>'
+      + '<h2 style="margin:8px 0 4px">El año lectivo ' + esc(d.anio || '') + ' ya terminó</h2>'
+      + '<p style="margin:4px 0"><strong>' + esc(((d.apellidos || '') + ' ' + (d.nombres || '')).trim()) + '</strong> aún no está matriculado(a) para el año lectivo ' + esc(sigE) + '.</p>'
+      + '<p class="nota" style="margin-top:8px">Para asegurar su cupo en el ' + esc(sigE) + ', completa el proceso de matrícula en esta misma consulta: actualiza los datos y firma la autorización y el contrato. Si ya lo hiciste, el colegio lo está procesando.</p></div>';
     const resE = document.getElementById('resultado');
     const fakeProx = { tareas: [], novedades: [1], pagos: {}, calendario: [1] };
-    const stubsProx = ['sec-tareas', 'sec-novedades', 'sec-justificar', 'sec-pagos', 'sec-certs', 'sec-eventos', 'sec-manual', 'sec-documentos'].map(idS => '<div class="card" id="' + idS + '" style="display:none"><p style="margin:0">📅 Esta información estará disponible cuando comience el año lectivo ' + esc(proxE.anio) + '.</p></div>').join('');
+    const stubsProx = ['sec-tareas', 'sec-novedades', 'sec-justificar', 'sec-pagos', 'sec-certs', 'sec-eventos', 'sec-manual', 'sec-documentos'].map(idS => '<div class="card" id="' + idS + '" style="display:none"><p style="margin:0">📅 Esta información estará disponible cuando comience el año lectivo ' + esc(sigE) + '.</p></div>').join('');
     if(resE) resE.innerHTML = (PROCESO_ACTUAL && !procesoYaCompleto(PROCESO_ACTUAL) ? procesoHTML(PROCESO_ACTUAL) + firmaAutorizacionHTML(PROCESO_ACTUAL) + firmaContratoHTML(PROCESO_ACTUAL) : '') + selectorAniosHTML(d) + card + botonesHTML(fakeProx) + stubsProx;
     MOD_ACTIVO = null;
     return;
