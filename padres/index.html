@@ -1164,7 +1164,7 @@ function selectorAniosHTML(datos){
   });
   if(prox && anios.indexOf(String(prox.anio)) < 0){
     const onP = String(prox.anio) === String(elegido);
-    h += '<button type="button" onclick="elegirAnioConsulta(\'' + prox.anio + '\')" style="border:1.5px solid #1e9e62;border-radius:999px;padding:5px 14px;font-weight:700;cursor:pointer;' + (onP ? 'background:#1e9e62;color:#fff' : 'background:#fff;color:#1e9e62') + '">' + prox.anio + ' · Matriculado</button>';
+    h += '<button type="button" onclick="elegirAnioConsulta(\'' + prox.anio + '\')" style="border:1.5px solid #1e9e62;border-radius:999px;padding:5px 14px;font-weight:700;cursor:pointer;' + (onP ? 'background:#1e9e62;color:#fff' : 'background:#fff;color:#1e9e62') + '">' + prox.anio + '</button>';
   }
   return h + '</span></div>';
 }
