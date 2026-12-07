@@ -1033,9 +1033,7 @@ function documentosConsultaHTML(d){
   if(extras.length){
     s += '<p style="margin:10px 0 2px"><strong>📂 Otros documentos en el perfil:</strong></p>' + extras.map(doc => '<div class="doc-row"><span class="doc-nom">' + (String(doc.tipo || '').indexOf('image/') === 0 ? '🖼' : '📄') + ' ' + esc(doc.nombre || 'documento') + (doc.categoria ? ' <span class="nota">(' + esc(doc.categoria) + ')</span>' : '') + '</span>' + verBtn(doc) + '</div>').join('');
   }
-  if(envVis.length){
-    s += '<p style="margin:10px 0 2px"><strong>📤 Tus envíos de documentos:</strong></p>' + envVis.map(x => '<div class="doc-row"><span class="doc-nom">' + (x.estado === 'ATENDIDA' ? '✔ <strong>Aceptado</strong> — ya está en el perfil del estudiante' : (x.estado === 'DESCARTADO' ? '✖ <strong>No aceptado</strong> — vuelve a enviarlo, por favor' : '🕐 <strong>Pendiente por revisión</strong> — el colegio lo está revisando')) + ' · ' + esc(x.categoria || 'Documentos') + ' · ' + new Date(x.ts || Date.now()).toLocaleDateString('es-CO') + (x.archivos && x.archivos.length ? ' <span class="nota">(' + x.archivos.map(esc).join(', ') + ')</span>' : '') + '</span></div>').join('');
-  }
+  
   if(s) s += '<hr style="border:none;border-top:1px solid #e3ecfb;margin:12px 0">';
   return s;
 }
@@ -1114,9 +1112,7 @@ function documentosProcesoHTML(p){
     if(!r.ok && !pend) linea += '<button class="btn-mini" onclick="enviarDocRanuraAsp(' + i + ')">Enviar</button>';
     return linea + '</div>';
   }).join('');
-  if(envVis.length){
-    s += '<p style="margin:10px 0 2px"><strong>📤 Tus envíos de documentos:</strong></p>' + envVis.map(x => '<div class="doc-row"><span class="doc-nom">' + (x.estado === 'ATENDIDA' ? '✔ <strong>Aceptado</strong> — ya está en la carpeta del aspirante' : (x.estado === 'DESCARTADO' ? '✖ <strong>No aceptado</strong> — vuelve a enviarlo, por favor' : (x.estado === 'RETIRADO' ? '⚠️ <strong>Retirado por el colegio</strong> — debes enviarlo de nuevo, por favor' : '🕐 <strong>Pendiente por revisión</strong> — el colegio lo está revisando'))) + ' · ' + esc(x.categoria || 'Documentos') + ' · ' + new Date(x.ts || Date.now()).toLocaleDateString('es-CO') + (x.archivos && x.archivos.length ? ' <span class="nota">(' + x.archivos.map(esc).join(', ') + ')</span>' : '') + '</span></div>').join('');
-  }
+  
   s += '<div id="docs-asp-msg"></div><input type="file" id="docs-files-ranura-asp" style="display:none" multiple accept="image/*,.pdf" onchange="enviarArchivosRanuraAsp(this)"></div>';
   return s;
 }
