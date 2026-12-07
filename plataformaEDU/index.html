@@ -2649,6 +2649,15 @@ async function sincronizarConsulta2027(forzar){
   if(!p || !(p.rol === 'owner' || p.rol === 'coord' || p.rol === 'admin')) return;
   CONSULTA_SYNC = true;
   try{
+    const proxPorDoc = {};
+    try{
+      const anioActNum = Number((DB.instituto || {}).anio || 0);
+      if(anioActNum){
+        const sProx = await FB_DB.ref('proximoAnio/' + (anioActNum + 1) + '/estudiantes').once('value');
+        const vProx = sProx.val() || []; const listaProx = Array.isArray(vProx) ? vProx : Object.values(vProx);
+        listaProx.forEach(x => { if(x && x.datos && x.datos.docNumero){ const cProx = (DB.cursos || []).find(c => c.id === x.cursoId); proxPorDoc[normDocMatricula(x.datos.docNumero)] = { anio: String(anioActNum + 1), grado: cProx ? cProx.nombre : '' }; } });
+      }
+    }catch(eProx){}
     const mapa = {};
     const historialC = {};
     const accesoClavePorId = {}; const accesoArchivo = [];
@@ -2669,9 +2678,10 @@ async function sincronizarConsulta2027(forzar){
           notas: blqE ? null : notasParaPadres(e), asistencia: blqE ? null : asistenciaParaPadres(e), pagos: pgE, bloqueado: blqE, calendario: calendarioParaPadres(),
           manualHtml: MANUAL_CONVIVENCIA_HTML, genero: e.datos.genero || '', nequiCert: (DB.instituto || {}).nequiCert || '', precioCert: precioCertificado(),
           foto: e.foto || '', documentos: documentosParaPadres(e), enviosDocs: enviosDocsParaPadres(e), docsRequeridos: docsRequeridosDe(e),
+          proxAnio: proxPorDoc[normDocMatricula(e.datos.docNumero)] || null,
           utiles: null
         };
-        historialC[clave] = {}; historialC[clave][String((DB.instituto || {}).anio || '')] = Object.assign({}, mapa[clave], { manualHtml: '' });
+        historialC[clave] = {}; historialC[clave][String((DB.instituto || {}).anio || '')] = Object.assign({}, mapa[clave], { manualHtml: '', proxAnio: null });
       }));
     try{
       const sArch = await FB_DB.ref('archivos').once('value');
@@ -2757,7 +2767,7 @@ function enviosDocsParaPadres(e){
     .sort((a, b) => (a.ts || 0) - (b.ts || 0))
     .map(s => ({ ts: s.ts || 0, estado: s.estado || 'PENDIENTE', tsResolucion: s.tsResolucion || 0, categoria: s.categoria || 'Documentos', archivos: (s.adjuntos || []).map(a => a.nombre || 'archivo') }));
 }
-function matriActualizarFicha(id){
+async function matriActualizarFicha(id){
   if(MODO_ARCHIVO || (typeof SIMULANDO !== 'undefined' && SIMULANDO)){ alert('Estás en una vista de solo lectura (año anterior o simulación de perfil). Vuelve a tu vista normal para hacer cambios.'); return; }
   const m = MATRI[id]; if(!m) return;
   const e = m.estudiante || {}, a = m.acudiente || {};
@@ -2785,9 +2795,47 @@ function matriActualizarFicha(id){
   });
   registrarCambio('Ficha actualizada desde el formulario de actualización 2027: ' + est.nombre);
   guardar();
+  const anioActF = Number(typeof anioDe === 'function' ? anioDe(DB) : ((DB.instituto || {}).anio || 0)) || 0;
+  const enProximo = await matriPreMatricularProximo(m, est);
   matriEstado(id, 'IMPORTADA');
   sincronizarProceso2027();
-  alert('✅ Ficha actualizada: ' + est.nombre + '.');
+  alert('✅ Ficha actualizada: ' + est.nombre + '.' + (enProximo ? '\n\nTambién quedó en la lista del año ' + (anioActF + 1) + ' (grado ' + (m.grado || '') + '): se ve en la vista previa de ese año y el acudiente lo ve en su consulta.' : ''));
+}
+async function matriPreMatricularProximo(m, est){
+  // Los que ya están en Matriculados también aparecen en la vista previa del año próximo
+  // con su nuevo grado (orden de Andres, 2026-12-07; antes solo entraban los nuevos pre-creados).
+  if(!FB_DB || !est) return false;
+  const anioActual = Number(typeof anioDe === 'function' ? anioDe(DB) : ((DB.instituto || {}).anio || 0)) || 0;
+  if(!anioActual) return false;
+  const destino = anioActual + 1;
+  const curso = (DB.cursos || []).find(c => normNombre(c.nombre) === normNombre(m.grado || ''));
+  if(!curso) return false;
+  const doc = normDocMatricula((m.estudiante || {}).docNumero || '');
+  if(!doc) return false;
+  let staged = [];
+  try{ const snap = await FB_DB.ref('proximoAnio/' + destino + '/estudiantes').once('value'); const v = snap.val() || []; staged = Array.isArray(v) ? v : Object.values(v); }
+  catch(err){ return false; }
+  const docsLimpios = matriDocsTodosDe(m).map(d => { const c = Object.assign({}, d); delete c._enFicha; delete c._idx; return c; });
+  const ficha = { id: est.id, nombre: est.nombre, cursoId: curso.id, documentos: docsLimpios,
+    datos: Object.assign({}, est.datos, { usuarioPadres: m.usuarioPadres || (est.datos || {}).usuarioPadres || '' }) };
+  const pos = staged.findIndex(x => x.datos && normDocMatricula(x.datos.docNumero || '') === doc);
+  if(pos >= 0) staged[pos] = ficha; else staged.push(ficha);
+  try{ await FB_DB.ref('proximoAnio/' + destino + '/estudiantes').set(staged); }
+  catch(err){ return false; }
+  return true;
+}
+async function matriQuitarDeProximo(m){
+  if(!FB_DB || !m) return;
+  const anioActual = Number(typeof anioDe === 'function' ? anioDe(DB) : ((DB.instituto || {}).anio || 0)) || 0;
+  if(!anioActual) return;
+  const doc = normDocMatricula((m.estudiante || {}).docNumero || '');
+  if(!doc) return;
+  try{
+    const snap = await FB_DB.ref('proximoAnio/' + (anioActual + 1) + '/estudiantes').once('value'); const v = snap.val() || [];
+    const staged = Array.isArray(v) ? v : Object.values(v);
+    const nueva = staged.filter(x => !(x.datos && normDocMatricula(x.datos.docNumero || '') === doc));
+    if(nueva.length !== staged.length) await FB_DB.ref('proximoAnio/' + (anioActual + 1) + '/estudiantes').set(nueva);
+  }catch(err){}
 }
 function matriVer(id){ MATRI_SEL = (MATRI_SEL === id) ? '' : id; renderMatriculas(); }
 function matriEstado(id, estado){
@@ -3095,6 +3143,7 @@ function matriDevolverAdmitido(id){
   const m = MATRI[id]; if(!m) return;
   if(m.tramite === 'ACTUALIZACION'){
     if(!confirm('¿Devolver a «Admitido»?\n\nLa solicitud volverá a la etapa Admitidos para rehacer el proceso. La ficha del estudiante conserva los datos que se actualizaron.')) return;
+    matriQuitarDeProximo(m);
     matriEstado(id, 'ADMITIDA');
     return;
   }
