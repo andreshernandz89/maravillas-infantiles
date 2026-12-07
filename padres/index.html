@@ -557,6 +557,7 @@ async function consultar(){
     let enviadas = [];
     try{ enviadas = JSON.parse(localStorage.getItem('certsol_' + CLAVE_ACTUAL) || '[]'); }catch(e){}
     if(enviadas.length) h += enviadas.map(x => { const kCe = 'ce:' + (x.ts || 0) + ':' + (x.tipo || ''); if(certs.some(c => c.tipo === x.tipo) || !avisoSeVe(kCe, x.ts)) return ''; return '<p class="nota" style="margin:6px 0">' + botonX(kCe) + '🕐 Tu solicitud de ' + esc(TIPOS_CERT[x.tipo] || 'certificado') + ' está <strong>en revisión</strong> (enviada el ' + new Date(x.ts).toLocaleDateString('es-CO') + '). Cuando el colegio verifique el pago, aquí aparecerá el botón de descarga.</p>'; }).join('');
+    if(datos.proxAnio) h += '<p class="nota" style="margin:4px 0">🎓 Como ya está matriculado para el ' + esc(datos.proxAnio.anio) + ', la <strong>constancia de matrícula</strong> saldrá con el grado ' + esc(datos.proxAnio.grado || '') + ' y el año ' + esc(datos.proxAnio.anio) + '.</p>';
     h += '<p style="margin:10px 0 4px"><strong>Pide un certificado nuevo:</strong></p>'
       + '<label for="cert-tipo">Tipo de certificado</label>'
       + '<select id="cert-tipo" style="width:100%;padding:12px;border:1.5px solid #C9D9F2;border-radius:16px;font-size:1.02rem">'
@@ -1198,7 +1199,9 @@ async function elegirAnioConsulta(anio){
       + '<p class="nota" style="margin-top:8px">Para asegurar su cupo en el ' + esc(sigE) + ', completa el proceso de matrícula en esta misma consulta: actualiza los datos y firma la autorización y el contrato. Si ya lo hiciste, el colegio lo está procesando.</p></div>';
     const resE = document.getElementById('resultado');
     const fakeProx = { tareas: [], novedades: [1], pagos: {}, calendario: [1] };
-    const stubsProx = ['sec-tareas', 'sec-novedades', 'sec-justificar', 'sec-pagos', 'sec-certs', 'sec-eventos', 'sec-manual', 'sec-documentos'].map(idS => '<div class="card" id="' + idS + '" style="display:none"><p style="margin:0">📅 Esta información estará disponible cuando comience el año lectivo ' + esc(sigE) + '.</p></div>').join('');
+    const stubsProx = ['sec-tareas', 'sec-novedades', 'sec-justificar', 'sec-pagos', 'sec-certs', 'sec-eventos', 'sec-manual', 'sec-documentos'].map(idS => (idS === 'sec-certs' && proxE)
+      ? '<div class="card" id="sec-certs" style="display:none"><p style="margin:0 0 10px">📜 La constancia de matrícula del ' + esc(sigE) + ' se pide en los certificados del año actual: al solicitarla, saldrá con el grado y el año ' + esc(sigE) + ' porque el estudiante ya está matriculado.</p><button class="btn-pri" onclick="elegirAnioConsulta(\'' + esc(d.anio || '') + '\')">Ir a los certificados</button></div>'
+      : '<div class="card" id="' + idS + '" style="display:none"><p style="margin:0">📅 Esta información estará disponible cuando comience el año lectivo ' + esc(sigE) + '.</p></div>').join('');
     if(resE) resE.innerHTML = (PROCESO_ACTUAL && !procesoYaCompleto(PROCESO_ACTUAL) ? procesoHTML(PROCESO_ACTUAL) + firmaAutorizacionHTML(PROCESO_ACTUAL) + firmaContratoHTML(PROCESO_ACTUAL) : '') + selectorAniosHTML(d) + card + botonesHTML(fakeProx) + stubsProx;
     MOD_ACTIVO = null;
     return;
@@ -1465,7 +1468,8 @@ async function enviarSolicitudCert(){
   try{
     const comp = await leerComprobante(f);
     const d = DATOS_ACTUAL;
-    const sol = { ts: Date.now(), estado: 'PENDIENTE', clave: CLAVE_ACTUAL, estudiante: (((d.apellidos || '') + ' ' + (d.nombres || '')).trim()), grado: d.gradoActual || '', docTipo: d.docTipo || '', docNumero: d.docNumero || '', genero: d.genero || '', tipo: tipo, valor: d.precioCert || 12000, comprobante: comp };
+    const proxCert = (tipo === 'matricula' && d.proxAnio) ? d.proxAnio : null;
+    const sol = { ts: Date.now(), estado: 'PENDIENTE', clave: CLAVE_ACTUAL, estudiante: (((d.apellidos || '') + ' ' + (d.nombres || '')).trim()), grado: proxCert ? (proxCert.grado || d.gradoActual || '') : (d.gradoActual || ''), anioDestino: proxCert ? String(proxCert.anio || '') : '', docTipo: d.docTipo || '', docNumero: d.docNumero || '', genero: d.genero || '', tipo: tipo, valor: d.precioCert || 12000, comprobante: comp };
     const r = await fetch(RTDB + '/solicitudesCert.json', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(sol) });
     if(!r.ok) throw new Error('HTTP ' + r.status);
     let idSol = ''; try{ idSol = (await r.clone().json()).name || ''; }catch(e){}

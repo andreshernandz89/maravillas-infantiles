@@ -1381,7 +1381,7 @@ function puedeAprobarCert(){ const p = perfilActual(); return !!p && (p.rol === 
 function certPayload(sol, nivel, codigo, hoy){
   const meses = ['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre'];
   const expedicion = sol.tipo === 'pazysalvo' ? '' : ('Se expide ' + (sol.tipo === 'convivencia' ? 'el presente certificado' : 'la presente constancia') + ' a favor de la parte interesada a los ' + hoy.getDate() + ' días del mes de ' + meses[hoy.getMonth()] + ' de ' + hoy.getFullYear() + '.');
-  return { tipo: sol.tipo, codigo: codigo, tsAprobacion: hoy.getTime(), fecha: hoy.toLocaleDateString('es-CO'), mesAnio: meses[hoy.getMonth()].toUpperCase() + ' / ' + hoy.getFullYear(), expedicion: expedicion, anio: String((DB.instituto || {}).anio || ''), estudiante: sol.estudiante || '', grado: sol.grado || '', docTipo: sol.docTipo || '', docNumero: sol.docNumero || '', genero: sol.genero || '', nivel: nivel || '', jornada: (DB.instituto || {}).jornada || 'MAÑANA', convivencia: sol._nivelConvivencia || '' };
+  return { tipo: sol.tipo, codigo: codigo, tsAprobacion: hoy.getTime(), fecha: hoy.toLocaleDateString('es-CO'), mesAnio: meses[hoy.getMonth()].toUpperCase() + ' / ' + hoy.getFullYear(), expedicion: expedicion, anio: sol.anioDestino ? String(sol.anioDestino) : String((DB.instituto || {}).anio || ''), estudiante: sol.estudiante || '', grado: sol.grado || '', docTipo: sol.docTipo || '', docNumero: sol.docNumero || '', genero: sol.genero || '', nivel: nivel || '', jornada: (DB.instituto || {}).jornada || 'MAÑANA', convivencia: sol._nivelConvivencia || '' };
 }
 function renderCertSolicitudes(){
   if(typeof iniciarCertSolicitudes === 'function') iniciarCertSolicitudes();
@@ -1420,6 +1420,7 @@ async function certAprobar(id){
     let nivel = s.nivel || '';
     const est = (DB.estudiantes || []).find(x => x.datos && normDocMatricula(x.datos.docNumero) && normDocMatricula(x.datos.docNumero) === normDocMatricula(s.docNumero));
     if(est){ const c = cursoDe(est.cursoId); if(c) nivel = nivelDe(c) === 'PREESCOLAR' ? 'Preescolar' : 'Básica Primaria'; }
+    if(s.anioDestino){ const cDest = (DB.cursos || []).find(c => normNombre(c.nombre) === normNombre(s.grado || '')); if(cDest) nivel = nivelDe(cDest) === 'PREESCOLAR' ? 'Preescolar' : 'Básica Primaria'; }
     const payload = certPayload(s, nivel, codigo, hoy);
     const claveVer = 'v' + await sha256Hex(codigo);
     await FB_DB.ref('consulta2027/' + claveVer).set({ verificacion: { tipo: s.tipo, estudiante: s.estudiante, grado: s.grado, fecha: payload.fecha, anio: payload.anio } });
