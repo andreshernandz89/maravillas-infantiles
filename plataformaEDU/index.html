@@ -2656,7 +2656,8 @@ async function sincronizarConsulta2027(forzar){
       if(anioActNum){
         const sProx = await FB_DB.ref('proximoAnio/' + (anioActNum + 1) + '/estudiantes').once('value');
         const vProx = sProx.val() || []; const listaProx = Array.isArray(vProx) ? vProx : Object.values(vProx);
-        listaProx.forEach(x => { if(x && x.datos && x.datos.docNumero){ const cProx = (DB.cursos || []).find(c => c.id === x.cursoId); proxPorDoc[normDocMatricula(x.datos.docNumero)] = { anio: String(anioActNum + 1), grado: cProx ? cProx.nombre : '' }; } });
+        const TAB_PROX = (typeof TARIFAS_POR_ANIO !== 'undefined' && TARIFAS_POR_ANIO[String(anioActNum + 1)]) || {};
+        listaProx.forEach(x => { if(x && x.datos && x.datos.docNumero){ const cProx = (DB.cursos || []).find(c => c.id === x.cursoId); const tProx = cProx ? (TAB_PROX[normNombre(cProx.nombre)] || {}) : {}; proxPorDoc[normDocMatricula(x.datos.docNumero)] = { anio: String(anioActNum + 1), grado: cProx ? cProx.nombre : '', tarifaMatricula: tProx.matricula || 0, tarifaPension: tProx.pension || 0 }; } });
       }
     }catch(eProx){}
     const mapa = {};
