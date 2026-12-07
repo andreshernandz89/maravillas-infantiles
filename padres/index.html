@@ -394,6 +394,7 @@ async function consultar(){
       else if(r.status === 401 || r.status === 403) estadoConsulta = 'permiso';
       if(datos){
         DATOS_BASE = datos;
+        if(datos.proxAnio && !ANIO_ELEGIDO) ANIO_ELEGIDO = String(datos.proxAnio.anio); // Si ya está matriculado en el año próximo, la consulta abre en ese año (orden de Andres, 2026-12-07)
         HISTORIAL_ACTUAL = {};
         if(datos.anio) HISTORIAL_ACTUAL[String(datos.anio)] = datos;
         if(datos.historial) Object.keys(datos.historial).forEach(a => { HISTORIAL_ACTUAL[a] = datos.historial[a]; });
