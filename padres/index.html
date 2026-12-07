@@ -1153,7 +1153,7 @@ async function enviarDocumentosAspLista(files, categoria){
 }
 function selectorAniosHTML(datos){
   if(!HISTORIAL_ACTUAL) return '';
-  const prox = (DATOS_ACTUAL && DATOS_ACTUAL.proxAnio) || (datos && datos.proxAnio) || null;
+  const prox = (DATOS_BASE && DATOS_BASE.proxAnio) || (DATOS_ACTUAL && DATOS_ACTUAL.proxAnio) || (datos && datos.proxAnio) || null;
   const anios = Object.keys(HISTORIAL_ACTUAL).filter(a => /^\d{4}$/.test(a)).sort().reverse();
   if(anios.length < 2 && !prox) return '';
   const elegido = ANIO_ELEGIDO || String((datos && datos.anio) || '');
@@ -1170,10 +1170,10 @@ function selectorAniosHTML(datos){
 }
 async function elegirAnioConsulta(anio){
   ANIO_ELEGIDO = anio;
-  const proxE = DATOS_ACTUAL && DATOS_ACTUAL.proxAnio;
+  const proxE = (DATOS_BASE && DATOS_BASE.proxAnio) || (DATOS_ACTUAL && DATOS_ACTUAL.proxAnio);
   if(proxE && String(anio) === String(proxE.anio)){
     DATOS_FORZADOS = null;
-    const d = DATOS_ACTUAL;
+    const d = DATOS_BASE || DATOS_ACTUAL;
     const card = '<div class="card" style="text-align:center;padding:26px 18px"><div style="font-size:2.4rem">🎓</div>'
       + '<h2 style="margin:8px 0 4px">¡Ya está matriculado para el ' + esc(proxE.anio) + '!</h2>'
       + '<p style="margin:4px 0"><strong>' + esc(((d.apellidos || '') + ' ' + (d.nombres || '')).trim()) + '</strong> tiene su cupo asegurado en el grado <strong>' + esc(proxE.grado || '') + '</strong> para el año lectivo ' + esc(proxE.anio) + '.</p>'
