@@ -1462,7 +1462,7 @@ function renderCertSolicitudes(){
     return '<div class="fila" style="justify-content:space-between;align-items:flex-start;border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;margin-top:8px"><div><strong>' + esc(s.estudiante || '') + '</strong> · ' + esc(s.grado || '') + '<div>' + esc(CERT_TIPOS[s.tipo] || s.tipo || '') + ' — $' + Number(s.valor || PRECIO_CERT).toLocaleString('es-CO') + ' · ' + f + '</div><div style="margin-top:4px">' + chip(s.estado) + (s.por ? ' <span class="ayuda">por ' + esc(s.por) + '</span>' : '') + (s.nota ? '<div class="ayuda">Nota: ' + esc(s.nota) + '</div>' : '') + '</div></div><div style="text-align:right">' + acciones + verComp + borrar + '</div></div>';
   }).join('');
 }
-function certVerComprobante(id){ const s = CERTSOL[id]; if(s && s.comprobante) abrirB64(s.comprobante.nombre || 'comprobante', s.comprobante.tipo || '', s.comprobante.b64); }
+function certVerComprobante(id){ const s = CERTSOL[id]; if(s && s.comprobante) abrirDocPlataforma(s.comprobante); }
 async function certAprobar(id){
   if(MODO_ARCHIVO || SIMULANDO) return;
   if(!puedeAprobarCert()){ alert('Solo el dueño (owner) y el administrativo pueden aprobar certificados.'); return; }
@@ -1927,7 +1927,7 @@ function matriDocsTodosDe(m){
 function matriVerDocEnFicha(docN, i){
   const est = (typeof DB !== 'undefined' && Array.isArray(DB.estudiantes)) ? DB.estudiantes.find(x => x.datos && normDocMatricula(x.datos.docNumero || '') === docN) : null;
   const d = est && Array.isArray(est.documentos) ? est.documentos[i] : null;
-  if(d && d.b64) abrirB64(d.nombre || 'documento', d.tipo || '', d.b64);
+  if(d) abrirDocPlataforma(d);
   else alert('No se encontró el archivo en la ficha del estudiante.');
 }
 function matriDocsRequeridosDe(m){
@@ -2513,7 +2513,10 @@ async function calConfirmarImport(){
   nuevos.forEach(ev => DB.calendario.push(ev));
   let docOk = false;
   try{
-    await FB_DB.ref('consulta2027/docCalendario').set({ nombre: CAL_IMPORT.nombre, tipo: CAL_IMPORT.tipo, b64: CAL_IMPORT.b64, ts: Date.now() });
+    const docCal = await subirDocADrive({ nombre: CAL_IMPORT.nombre, tipo: CAL_IMPORT.tipo, b64: CAL_IMPORT.b64 });
+    const docCalSet = { nombre: docCal.nombre, tipo: docCal.tipo, ts: Date.now() };
+    if(docCal.drive){ docCalSet.drive = docCal.drive; docCalSet.driveUrl = docCal.driveUrl; } else { docCalSet.b64 = docCal.b64; }
+    await FB_DB.ref('consulta2027/docCalendario').set(docCalSet);
     docOk = true; CAL_DOC_CARGADO = false;
   }catch(eDoc){}
   registrarCambio('Calendario: ' + nuevos.length + ' evento(s) importados desde el documento «' + CAL_IMPORT.nombre + '»');
@@ -2531,6 +2534,41 @@ function abrirB64(nombre, tipo, b64){
     window.open(url, '_blank');
   }catch(e){ alert('No pude abrir el documento.'); }
 }
+
+/* ===== Puente a Google Drive: los documentos NUEVOS se guardan en el Drive de info@ =====
+   Firebase solo guarda el enlace (drive/driveUrl). Si la subida a Drive falla, el documento
+   se guarda como antes (b64 en Firebase): nunca se pierde una subida por culpa del puente. */
+const PUENTE_DRIVE_URL = 'https://script.google.com/macros/s/AKfycbzx97nTVPPJeYrrvBqA5NnyMzDEpBbzwF8AC700clizDLXNo1TA8iyxMHDSjQkju_HK/exec';
+const PUENTE_DRIVE_CLAVE = 'CEMI-DRIVE-2026';
+async function subirDocADrive(d){
+  if(!d || !d.b64) return d;
+  try{
+    const r = await fetch(PUENTE_DRIVE_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify({ clave: PUENTE_DRIVE_CLAVE, nombre: d.nombre || 'documento', tipo: d.tipo || '', b64: d.b64 }) });
+    const j = await r.json();
+    if(j && j.ok && j.id){
+      const c = Object.assign({}, d);
+      c.tam = Math.round(String(d.b64).length * 3 / 4);
+      delete c.b64;
+      c.drive = j.id; c.driveUrl = j.url || ('https://drive.google.com/uc?id=' + j.id);
+      return c;
+    }
+  }catch(e){}
+  return d;
+}
+function abrirDocPlataforma(doc){
+  if(!doc) return;
+  if(doc.driveUrl){ window.open(doc.driveUrl, '_blank'); return; }
+  if(doc.drive){ window.open('https://drive.google.com/uc?id=' + doc.drive, '_blank'); return; }
+  if(doc.b64) abrirB64(doc.nombre || 'documento', doc.tipo || '', doc.b64);
+  else alert('No se encontró el archivo.');
+}
+function copiaDocNube(a, extra){
+  const o = Object.assign({}, extra || {});
+  o.nombre = a.nombre || 'documento'; o.tipo = a.tipo || '';
+  if(a.drive){ o.drive = a.drive; o.driveUrl = a.driveUrl || ''; if(a.tam) o.tam = a.tam; }
+  else o.b64 = a.b64 || '';
+  return o;
+}
 async function calInfoDocumento(){
   const el = $('cal-doc-actual'); if(!el || CAL_DOC_CARGADO || typeof FB_DB === 'undefined' || !FB_DB) return;
   CAL_DOC_CARGADO = true;
@@ -2544,7 +2582,7 @@ async function calInfoDocumento(){
     } else { el.innerHTML = 'Todavía no hay un documento del calendario publicado para los padres.'; }
   }catch(e){ el.innerHTML = ''; }
 }
-function calVerDocumento(){ if(CAL_DOC) abrirB64(CAL_DOC.nombre, CAL_DOC.tipo, CAL_DOC.b64); }
+function calVerDocumento(){ if(CAL_DOC) abrirDocPlataforma(CAL_DOC); }
 async function calEliminarDocumento(){
   if((typeof MODO_ARCHIVO !== 'undefined' && MODO_ARCHIVO) || (typeof SIMULANDO !== 'undefined' && SIMULANDO)){ alert('En la vista de solo lectura (año archivado o simulación de perfil) no se puede quitar el documento: es el que ven los padres en vivo.'); return; }
   if(!puedeEditarCalendario()) return;
@@ -2860,7 +2898,7 @@ async function sincronizarConsulta2027(forzar){
   }catch(err){ CONSULTA_SYNC = false; const el = $('matri-sync-info'); if(el) el.textContent = '⚠ No se pudieron sincronizar los datos de consulta: ' + err.message; }
 }
 function documentosParaPadres(e){
-  return (Array.isArray(e.documentos) ? e.documentos : []).map(d => ({ nombre: d.nombre || 'documento', tipo: d.tipo || '', b64: d.b64 || '', categoria: d.categoria || 'Otro', fecha: d.fecha || '' }));
+  return (Array.isArray(e.documentos) ? e.documentos : []).map(d => { const o = copiaDocNube(d); o.categoria = d.categoria || 'Otro'; o.fecha = d.fecha || ''; return o; });
 }
 function enviosDocsParaPadres(e){
   const docNum = String((e.datos || {}).docNumero || '').trim(); if(!docNum) return [];
@@ -3076,7 +3114,7 @@ async function matriEliminarDocGuardado(mid, i){
 }
 function matriVerDocGuardado(mid, i){
   const m = MATRI[mid]; const d = m && Array.isArray(m.documentos) ? m.documentos[i] : null;
-  if(d && d.b64) abrirB64(d.nombre || 'documento', d.tipo || '', d.b64);
+  if(d) abrirDocPlataforma(d);
 }
 function matriDocsPanelHTML(m){
   if(!matriDocsPanelVisible(m)) return '';
@@ -3092,7 +3130,7 @@ async function matriGuardarDocsPadres(mid, solId){
   if(!puedeEditarFicha()){ alert('Tu perfil no puede guardar documentos.'); return; }
   const m = MATRI[mid]; const s = CERTSOL[solId]; if(!m || !s) return;
   if(!Array.isArray(m.documentos)) m.documentos = [];
-  (s.adjuntos || []).forEach(a => { if(m.documentos.length < DOC_MAX_N) m.documentos.push({ id: 'doc' + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36), nombre: a.nombre || 'documento', tipo: a.tipo || '', b64: a.b64 || '', categoria: s.categoria || 'Otro', fecha: hoyISO(), por: 'Acudiente', origen: 'Padres' }); });
+  (s.adjuntos || []).forEach(a => { if(m.documentos.length < DOC_MAX_N) m.documentos.push(copiaDocNube(a, { id: 'doc' + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36), categoria: s.categoria || 'Otro', fecha: hoyISO(), por: 'Acudiente', origen: 'Padres' })); });
   if(!Array.isArray(m.docsEnvios)) m.docsEnvios = [];
   const entrada = { ts: s.ts || Date.now(), estado: 'ATENDIDA', tsResolucion: Date.now(), categoria: s.categoria || 'Documentos', archivos: (s.adjuntos || []).map(a => a.nombre || 'archivo') };
   m.docsEnvios = m.docsEnvios.filter(x => (x.ts || 0) !== entrada.ts); m.docsEnvios.push(entrada);
@@ -3940,7 +3978,8 @@ async function fichaSubirASlot(idx, input){
     try{
       const d = await leerDocumentoB64(f);
       if(d && d.cancelado){ errores.push(f.name + ' (cancelado)'); continue; }
-      e.documentos.push({ id: 'doc' + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36), nombre: d.nombre, tipo: d.tipo, b64: d.b64, categoria: slot, fecha: hoyISO(), por: yo, origen: 'Plataforma' });
+      const dd = await subirDocADrive(d);
+      e.documentos.push(copiaDocNube(dd, { id: 'doc' + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36), categoria: slot, fecha: hoyISO(), por: yo, origen: 'Plataforma' }));
       okN++;
     }catch(err){ errores.push(f.name + ' (no se pudo leer)'); }
   }
@@ -3949,7 +3988,7 @@ async function fichaSubirASlot(idx, input){
   const msg2 = $('ficha-docs-msg');
   if(msg2) msg2.textContent = (okN ? ('✔ Se guardó «' + slot + '». ') : '') + (errores.length ? ('No se subieron: ' + errores.join('; ') + '.') : '');
 }
-function fmtTamDoc(b64){ const b = Math.round((String(b64 || '').length * 3) / 4); if(b < 1024) return b + ' B'; if(b < 1048576) return Math.round(b / 1024) + ' KB'; return (b / 1048576).toFixed(1).replace('.', ',') + ' MB'; }
+function fmtTamDoc(b64, tam){ const b = tam ? tam : Math.round((String(b64 || '').length * 3) / 4); if(b < 1024) return b + ' B'; if(b < 1048576) return Math.round(b / 1024) + ' KB'; return (b / 1048576).toFixed(1).replace('.', ',') + ' MB'; }
 function pintarFichaFoto(){
   const e = DB.estudiantes.find(x=>x.id===FICHA_ID); if(!e) return;
   const img = $('ficha-foto-img'), vacia = $('ficha-foto-vacia'), input = $('ficha-foto-input'), quitar = $('ficha-foto-quitar');
@@ -4163,7 +4202,8 @@ async function fichaSubirDocumentos(){
     try{
       const d = await leerDocumentoB64(f);
       if(d && d.cancelado){ errores.push(f.name + ' (cancelado)'); continue; }
-      e.documentos.push({ id: 'doc' + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36), nombre: d.nombre, tipo: d.tipo, b64: d.b64, categoria: cat, fecha: hoyISO(), por: yo, origen: 'Plataforma' });
+      const dd = await subirDocADrive(d);
+      e.documentos.push(copiaDocNube(dd, { id: 'doc' + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36), categoria: cat, fecha: hoyISO(), por: yo, origen: 'Plataforma' }));
       okN++;
     }catch(err){ errores.push(f.name + ' (no se pudo leer)'); }
   }
@@ -4189,14 +4229,14 @@ function renderFichaDocumentos(){
   const docs = Array.isArray(e.documentos) ? e.documentos : [];
   const req = docsRequeridosDe(e);
   const nombresReq = req.map(r => r.nombre);
-  const filaDoc = d => '<tr><td>' + (String(d.tipo || '').indexOf('image/') === 0 ? '🖼 ' : '📄 ') + esc(d.nombre || 'documento') + '</td><td>' + esc(d.categoria || 'Otro') + '</td><td>' + fmtTamDoc(d.b64) + '</td><td>' + esc(d.fecha || '') + (d.por ? '<br><span class="ayuda" style="margin:0">' + esc(d.por) + (d.origen === 'Padres' ? ' · enviado por el acudiente' : '') + '</span>' : '') + '</td><td><button class="btn btn-sec mini" onclick="fichaVerDocumento(\'' + d.id + '\')">Ver</button>' + (edita ? ' <button class="btn rojo mini" onclick="fichaEliminarDocumento(\'' + d.id + '\')">Eliminar</button>' : '') + '</td></tr>';
+  const filaDoc = d => '<tr><td>' + (String(d.tipo || '').indexOf('image/') === 0 ? '🖼 ' : '📄 ') + esc(d.nombre || 'documento') + '</td><td>' + esc(d.categoria || 'Otro') + '</td><td>' + fmtTamDoc(d.b64, d.tam) + '</td><td>' + esc(d.fecha || '') + (d.por ? '<br><span class="ayuda" style="margin:0">' + esc(d.por) + (d.origen === 'Padres' ? ' · enviado por el acudiente' : '') + '</span>' : '') + '</td><td><button class="btn btn-sec mini" onclick="fichaVerDocumento(\'' + d.id + '\')">Ver</button>' + (edita ? ' <button class="btn rojo mini" onclick="fichaEliminarDocumento(\'' + d.id + '\')">Eliminar</button>' : '') + '</td></tr>';
   let h = '';
   if(req.length){
     const nOk = req.filter(r => r.ok).length;
     h += '<p style="margin:2px 0 6px"><strong>📋 Documentos requeridos: ' + nOk + ' de ' + req.length + '</strong> <span class="ayuda" style="margin:0">(según el nivel del estudiante; cada documento se sube en su ranura)</span></p>';
     h += '<div class="scroll"><table><thead><tr><th>Documento requerido</th><th>Estado</th><th>Archivo(s)</th><th style="width:130px">Acción</th></tr></thead><tbody>' + req.map((r, idx) => {
       const ds = docs.filter(d => docCategoriaVale(d.categoria || '', r.nombre));
-      return '<tr><td>' + esc(r.nombre) + '</td><td>' + (r.ok ? '<strong style="color:#1a8f3c">✔ CARGADO</strong>' : '<strong style="color:#b97d10">PENDIENTE</strong>') + '</td><td>' + (ds.length ? ds.map(d => (String(d.tipo || '').indexOf('image/') === 0 ? '🖼 ' : '📄 ') + '<a href="#" onclick="fichaVerDocumento(\'' + d.id + '\');return false">' + esc(d.nombre || 'documento') + '</a> (' + fmtTamDoc(d.b64) + ')' + (edita ? ' <button class="btn rojo mini" onclick="fichaEliminarDocumento(\'' + d.id + '\')" title="Quitar este archivo">✕</button>' : '')).join('<br>') : '—') + '</td><td>' + (edita ? '<input type="file" id="slot-file-' + idx + '" class="hidden" multiple accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.txt" onchange="fichaSubirASlot(' + idx + ', this)"><button class="btn mini" onclick="document.getElementById(\'slot-file-' + idx + '\').click()">' + (r.ok ? 'Agregar otro' : '⬆ Subir') + '</button>' : '') + '</td></tr>';
+      return '<tr><td>' + esc(r.nombre) + '</td><td>' + (r.ok ? '<strong style="color:#1a8f3c">✔ CARGADO</strong>' : '<strong style="color:#b97d10">PENDIENTE</strong>') + '</td><td>' + (ds.length ? ds.map(d => (String(d.tipo || '').indexOf('image/') === 0 ? '🖼 ' : '📄 ') + '<a href="#" onclick="fichaVerDocumento(\'' + d.id + '\');return false">' + esc(d.nombre || 'documento') + '</a> (' + fmtTamDoc(d.b64, d.tam) + ')' + (edita ? ' <button class="btn rojo mini" onclick="fichaEliminarDocumento(\'' + d.id + '\')" title="Quitar este archivo">✕</button>' : '')).join('<br>') : '—') + '</td><td>' + (edita ? '<input type="file" id="slot-file-' + idx + '" class="hidden" multiple accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.txt" onchange="fichaSubirASlot(' + idx + ', this)"><button class="btn mini" onclick="document.getElementById(\'slot-file-' + idx + '\').click()">' + (r.ok ? 'Agregar otro' : '⬆ Subir') + '</button>' : '') + '</td></tr>';
     }).join('') + '</tbody></table></div>';
   }
   const extras = docs.filter(d => nombresReq.indexOf(d.categoria || '') < 0);
@@ -4213,11 +4253,11 @@ function renderFichaDocumentos(){
 }
 function fichaVerDocumento(id){
   const e = DB.estudiantes.find(x=>x.id===FICHA_ID); if(!e) return;
-  const d = (e.documentos || []).find(x=>x.id===id); if(d) abrirB64(d.nombre || 'documento', d.tipo || '', d.b64);
+  const d = (e.documentos || []).find(x=>x.id===id); if(d) abrirDocPlataforma(d);
 }
 function fichaVerDocPadre(solId, idx){
   const s = CERTSOL[solId]; const a = s && s.adjuntos && s.adjuntos[idx];
-  if(a) abrirB64(a.nombre || 'documento', a.tipo || '', a.b64);
+  if(a) abrirDocPlataforma(a);
 }
 function fichaEliminarDocumento(id){
   if(!puedeEditarFicha()){ alert('Tu perfil no puede eliminar documentos.'); return; }
@@ -4231,7 +4271,7 @@ async function fichaGuardarDocsPadres(solId){
   if(!puedeEditarFicha()){ alert('Tu perfil no puede guardar documentos.'); return; }
   const e = DB.estudiantes.find(x=>x.id===FICHA_ID); const s = CERTSOL[solId]; if(!e || !s) return;
   if(!Array.isArray(e.documentos)) e.documentos = [];
-  (s.adjuntos || []).forEach(a => { if(e.documentos.length < DOC_MAX_N) e.documentos.push({ id: 'doc' + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36), nombre: a.nombre || 'documento', tipo: a.tipo || '', b64: a.b64 || '', categoria: s.categoria || 'Otro', fecha: hoyISO(), por: 'Acudiente', origen: 'Padres' }); });
+  (s.adjuntos || []).forEach(a => { if(e.documentos.length < DOC_MAX_N) e.documentos.push(copiaDocNube(a, { id: 'doc' + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36), categoria: s.categoria || 'Otro', fecha: hoyISO(), por: 'Acudiente', origen: 'Padres' })); });
   guardar();
   try{ await FB_DB.ref('solicitudesCert/' + solId).update({ estado: 'ATENDIDA', por: (perfilActual() || {}).nombre || '', tsResolucion: Date.now() }); }catch(err){}
   if(CERTSOL[solId]){ CERTSOL[solId].estado = 'ATENDIDA'; CERTSOL[solId].tsResolucion = Date.now(); }
@@ -6071,7 +6111,7 @@ function docsmodPintarVentana(){
 }
 function docsmodVerDoc(docId){
   const e = DB.estudiantes.find(x=>x.id===DOCSMOD_VENT.id); if(!e) return;
-  const d = (e.documentos || []).find(x=>x.id===docId); if(d) abrirB64(d.nombre || 'documento', d.tipo || '', d.b64);
+  const d = (e.documentos || []).find(x=>x.id===docId); if(d) abrirDocPlataforma(d);
 }
 function docsmodElegirSlot(idx){ DOCSMOD_VENT.slotIdx = idx; const inp = document.getElementById('docsmod-vent-file'); if(inp){ inp.value = ''; inp.click(); } }
 async function docsmodSubirVentana(input){
@@ -6091,7 +6131,8 @@ async function docsmodSubirVentana(input){
     try{
       const d = await leerDocumentoB64(f);
       if(d && d.cancelado){ errores.push(f.name + ' (cancelado)'); continue; }
-      e.documentos.push({ id: 'doc' + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36), nombre: d.nombre, tipo: d.tipo, b64: d.b64, categoria: slot, fecha: hoyISO(), por: yo, origen: 'Plataforma' });
+      const dd = await subirDocADrive(d);
+      e.documentos.push(copiaDocNube(dd, { id: 'doc' + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36), categoria: slot, fecha: hoyISO(), por: yo, origen: 'Plataforma' }));
       okN++;
     }catch(err){ errores.push(f.name + ' (no se pudo leer)'); }
   }
@@ -6826,7 +6867,7 @@ function renderPagosReportados(){
       + '<div style="display:flex;gap:6px;flex:none;flex-wrap:wrap"><button class="btn btn-sec mini" onclick="pagoVerComprobante(\'' + s.id + '\')">👁 Comprobante</button><button class="btn mini" onclick="pagoConfirmar(\'' + s.id + '\')">✔ Confirmar y registrar</button><button class="btn btn-sec mini" onclick="pagoRechazar(\'' + s.id + '\')">✖ No válido</button></div></div>';
   }).join('');
 }
-function pagoVerComprobante(id){ const s = CERTSOL[id]; if(s && s.comprobante) abrirB64(s.comprobante.nombre || 'comprobante', s.comprobante.tipo || '', s.comprobante.b64); }
+function pagoVerComprobante(id){ const s = CERTSOL[id]; if(s && s.comprobante) abrirDocPlataforma(s.comprobante); }
 async function pagoPublicarAviso(s, estado, nota){
   if(!s.clave) return;
   try{
