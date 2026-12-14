@@ -1357,10 +1357,9 @@ async function procesarCopiasFirma(){
     }
   }catch(err){ /* silencioso: nunca debe romper la plataforma */ }
 }
-function iniciarCertSolicitudes(){
-  if(CERTSOL_ACTIVO || !FB_DB) return; CERTSOL_ACTIVO = true;
-  FB_DB.ref('solicitudesCert').on('value', snap => {
-    CERTSOL = snap.val() || {};
+let CERTSOL_FETCHING = false;
+function procesarCertSol(snap){
+    CERTSOL = (snap && snap.val()) || {};
     if(typeof procesarCopiasFirma === 'function') procesarCopiasFirma();
     const cficha = $('card-ficha');
     if(cficha && !cficha.classList.contains('hidden') && typeof FICHA_ID !== 'undefined' && FICHA_ID && typeof renderFichaDocumentos === 'function') renderFichaDocumentos();
@@ -1375,7 +1374,14 @@ function iniciarCertSolicitudes(){
     const secPg = $('tab-pagos');
     if(secPg && !secPg.classList.contains('hidden')) renderPagos();
     if(typeof avisoSonoroDesdeDatos === 'function') avisoSonoroDesdeDatos();
-  });
+}
+function iniciarCertSolicitudes(){
+  if(CERTSOL_ACTIVO || !FB_DB) return; CERTSOL_ACTIVO = true;
+  const refC = FB_DB.ref('solicitudesCert');
+  refC.on('value', snap => procesarCertSol(snap), err => { console.warn('Solicitudes en vivo no disponibles:', err && err.message); CERTSOL_ACTIVO = false; });
+  /* Respaldo de lectura única (2026-12-14): si la suscripción en vivo no entrega
+     el primer snapshot, la lectura directa sí trae los datos al ingresar. */
+  refC.once('value').then(procesarCertSol).catch(() => {});
 }
 function puedeAprobarCert(){ const p = perfilActual(); return !!p && (p.rol === 'owner' || p.rol === 'admin'); }
 function certPayload(sol, nivel, codigo, hoy){
@@ -1385,6 +1391,7 @@ function certPayload(sol, nivel, codigo, hoy){
 }
 function renderCertSolicitudes(){
   if(typeof iniciarCertSolicitudes === 'function') iniciarCertSolicitudes();
+  if(FB_DB && !CERTSOL_FETCHING && !Object.keys(CERTSOL || {}).length){ CERTSOL_FETCHING = true; FB_DB.ref('solicitudesCert').once('value').then(s => { CERTSOL_FETCHING = false; procesarCertSol(s); }).catch(() => { CERTSOL_FETCHING = false; }); }
   const cont = $('certsol-lista'); if(!cont) return;
   const items = Object.keys(CERTSOL).map(id => Object.assign({ id: id }, CERTSOL[id])).filter(x => x.tipoSolicitud !== 'JUSTIFICACION' && x.tipoSolicitud !== 'PAGO_PENSION' && x.tipoSolicitud !== 'DOCUMENTO').sort((a, b) => (b.ts || 0) - (a.ts || 0));
   const pend = items.filter(x => x.estado === 'PENDIENTE').length;
@@ -1453,10 +1460,9 @@ async function certEliminarSol(id){
   try{ await FB_DB.ref('solicitudesCert/' + id).remove(); }catch(e){}
   renderCertSolicitudes();
 }
-function iniciarMatriculas(){
-  if(MATRI_ACTIVO || !FB_DB) return; MATRI_ACTIVO = true;
-  FB_DB.ref('matriculas2027').on('value', snap => {
-    MATRI = snap.val() || {};
+let MATRI_FETCHING = false;
+function procesarMatri(snap){
+    MATRI = (snap && snap.val()) || {};
     Object.values(MATRI).forEach(m => { if(!m) return; const ee = m.estudiante || {}, aa = m.acudiente || {}; if(typeof ee.nombres === 'string') ee.nombres = ee.nombres.toUpperCase(); if(typeof ee.apellidos === 'string') ee.apellidos = ee.apellidos.toUpperCase(); if(typeof aa.nombre === 'string') aa.nombre = aa.nombre.toUpperCase(); });
     /* Reparación puntual (2026-11-27, orden de Andres): el formulario de actualización del estudiante
        con documento 1048097391 llegó con el nombre de la acudiente (MARIA VILLAMIL) en los campos del
@@ -1484,7 +1490,14 @@ function iniciarMatriculas(){
     const secP = $('tab-panel');
     if(secP && !secP.classList.contains('hidden')) renderPanel();
     if(typeof avisoSonoroDesdeDatos === 'function') avisoSonoroDesdeDatos();
-  });
+}
+function iniciarMatriculas(){
+  if(MATRI_ACTIVO || !FB_DB) return; MATRI_ACTIVO = true;
+  const refM = FB_DB.ref('matriculas2027');
+  refM.on('value', snap => procesarMatri(snap), err => { console.warn('Matrículas en vivo no disponibles:', err && err.message); MATRI_ACTIVO = false; });
+  /* Respaldo de lectura única (2026-12-14): si la suscripción en vivo no entrega
+     el primer snapshot, la lectura directa sí trae los datos al ingresar. */
+  refM.once('value').then(procesarMatri).catch(() => {});
 }
 function matriLista(){
   const ordenada = Object.entries(MATRI).map(([id, m]) => Object.assign({ id }, m)).sort((a, b) => (b.ts || 0) - (a.ts || 0));
@@ -1804,6 +1817,7 @@ function matriCoincideBusq(m, q){
 }
 function renderMatriculas(){
   iniciarMatriculas();
+  if(FB_DB && !MATRI_FETCHING && !Object.keys(MATRI || {}).length){ MATRI_FETCHING = true; FB_DB.ref('matriculas2027').once('value').then(s => { MATRI_FETCHING = false; procesarMatri(s); }).catch(() => { MATRI_FETCHING = false; }); }
   if(typeof iniciarCertSolicitudes === 'function') iniciarCertSolicitudes();
   sincronizarConsulta2027(false);
   sincronizarProceso2027();
@@ -3589,7 +3603,11 @@ function mostrarApp(){ limpiarEsperaIngreso(); if (typeof detectarSimulacion ===
   ['/plataformaCEMI/membrete.png','/plataformaCEMI/firma-secretaria.png'].forEach(src => { const im = new Image(); im.src = src; });
   cargarInstitutoEnForm(); initInstitutoDesplegables(); refrescarSelectsCursos(); aplicarPermisos(); renderTodo(); actualizarBannerDemo();
   const activo = document.querySelector('nav.tabs button.activo');
-  if(!activo || activo.classList.contains('hidden')){
+  if(activo && !activo.classList.contains('hidden') && activo.dataset && activo.dataset.tab){
+    /* Pintar siempre la pestaña activa al entrar (2026-12-14): antes el Panel
+       quedaba en blanco hasta navegar a otra sección y volver. */
+    verTab(activo.dataset.tab);
+  } else if(!activo || activo.classList.contains('hidden')){
     const orden = esDocente() ? ['notas','boletines','asistencia','cursos','asignaturas','final','instituto'] : MODULOS.map(m=>m[0]);
     const primero = orden.find(m=>puedeModulo(m));
     if(primero) verTab(primero);
