@@ -1097,7 +1097,17 @@ function nombresEnMayuscula(){
   const up = v => (typeof v === 'string' && v) ? v.toUpperCase() : v;
   (DB.estudiantes || []).forEach(e => { if(!e) return; e.nombre = up(e.nombre); if(e.datos) e.datos.acudiente = up(e.datos.acudiente); });
 }
-function aplicarDatosNube(datos){ if (typeof MODO_ARCHIVO !== 'undefined' && MODO_ARCHIVO) return; NUBE_YA_APLICO = true; DB = datos; if(!Array.isArray(DB.tareas)) DB.tareas = []; saneamientoNube(); nombresEnMayuscula(); if(typeof respaldoAutomatico === 'function') respaldoAutomatico(); if(typeof autoArchivarAnioAnterior === 'function') autoArchivarAnioAnterior(); if(typeof fusionarPagosWallet === 'function') fusionarPagosWallet(); if(typeof sincronizarConsulta2027 === 'function') sincronizarConsulta2027(false); if(typeof programarSyncConsultaAuto === 'function') programarSyncConsultaAuto(); guardarCopiaLocal(); const d = dbParaNube(); CLAVES_NUBE.forEach(k=>{ hashNube[k] = hashDe(d[k]); }); }
+/* La sincronización inicial con la consulta de padres lee nodos completos (archivos,
+   consulta2027, proceso2027, accesoPadres) y compite por la conexión con la primera
+   pintura y con la carga de Matrículas y Solicitudes: se difiere unos segundos
+   (2026-12-14). Las sincronizaciones por cambios del usuario (guardar) siguen su
+   curso normal con su propio debounce. */
+let SYNC_INICIAL_HECHA = false, SYNC_INICIAL_TIMER = null;
+function programarSyncInicialConsulta(){
+  if(SYNC_INICIAL_HECHA || SYNC_INICIAL_TIMER) return;
+  SYNC_INICIAL_TIMER = setTimeout(()=>{ SYNC_INICIAL_TIMER = null; SYNC_INICIAL_HECHA = true; if(typeof sincronizarConsulta2027 === 'function') sincronizarConsulta2027(false); }, 6000);
+}
+function aplicarDatosNube(datos){ if (typeof MODO_ARCHIVO !== 'undefined' && MODO_ARCHIVO) return; NUBE_YA_APLICO = true; DB = datos; if(!Array.isArray(DB.tareas)) DB.tareas = []; saneamientoNube(); nombresEnMayuscula(); if(typeof respaldoAutomatico === 'function') respaldoAutomatico(); if(typeof autoArchivarAnioAnterior === 'function') autoArchivarAnioAnterior(); if(typeof fusionarPagosWallet === 'function') fusionarPagosWallet(); programarSyncInicialConsulta(); if(typeof programarSyncConsultaAuto === 'function') programarSyncConsultaAuto(); guardarCopiaLocal(); const d = dbParaNube(); CLAVES_NUBE.forEach(k=>{ hashNube[k] = hashDe(d[k]); }); }
 let MATRI = {}, MATRI_ACTIVO = false, MATRI_SEL = '';
 let CERTSOL = {}, CERTSOL_ACTIVO = false;
 const PRECIO_CERT = 12000;
@@ -1114,10 +1124,10 @@ function renderArchivo(){
   const p = perfilActual();
   cont.innerHTML = '<p class="ayuda">Cargando años archivados…</p>';
   if(!FB_DB){ cont.innerHTML = '<p class="ayuda">Sin conexión con la nube.</p>'; return; }
-  FB_DB.ref('archivos').once('value').then(snap=>{
-    const datos = snap.val() || {}; const anios = Object.keys(datos).filter(a=>/^\d{4}$/.test(a)).sort((a,b)=>Number(b)-Number(a));
+  leerIndiceArchivos().then(idx=>{
+    const anios = Object.keys(idx.anios || {}).filter(a=>/^\d{4}$/.test(a)).sort((a,b)=>Number(b)-Number(a));
     if(!anios.length){ cont.innerHTML = '<p class="ayuda">Todavía no hay años archivados. El primero aparecerá cuando se ejecute el cambio de año.</p>'; return; }
-    cont.innerHTML = anios.map(a=>'<div class="fila" style="justify-content:space-between;align-items:center;border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;margin-top:8px"><div><strong>Año lectivo ' + esc(a) + '</strong> <span class="ayuda">· ' + ((datos[a].estudiantes||[]).length) + ' estudiantes · copia completa</span></div><button class="btn" onclick="verArchivoAnio(' + Number(a) + ')">👁 Ver (solo lectura)</button></div>').join('');
+    cont.innerHTML = anios.map(a=>'<div class="fila" style="justify-content:space-between;align-items:center;border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;margin-top:8px"><div><strong>Año lectivo ' + esc(a) + '</strong> <span class="ayuda">· ' + (((idx.anios[a] || {}).estudiantes) || 0) + ' estudiantes · copia completa</span></div><button class="btn" onclick="verArchivoAnio(' + Number(a) + ')">👁 Ver (solo lectura)</button></div>').join('');
   }).catch(()=>{ cont.innerHTML = '<p class="ayuda">No se pudo leer la lista de años archivados.</p>'; });
 }
 async function verArchivoAnio(anio){
@@ -1142,6 +1152,46 @@ function salirArchivo(){
 }
 /* ================= FILTRO DE AÑO EN EL ENCABEZADO ================= */
 function anioVigenteReal(){ return anioDe(DB_VIVO || DB); }
+/* ===== ÍNDICE LIGERO DE ARCHIVOS (2026-12-14) =====
+   Listar los años archivados y los respaldos descargaba el nodo 'archivos' COMPLETO
+   (cada año archivado y cada respaldo mensual son una copia entera de la base de
+   datos: varios MB en total) solo para leer las claves. Ahora se mantiene un índice
+   mínimo en archivos/_indice ({anios:{'2026':{estudiantes:N}}, respaldos:{'2026-12':true}})
+   que pesa unos pocos bytes. Si el índice aún no existe, se hace UNA vez la lectura
+   completa de antes, se construye y se guarda; de ahí en adelante todo va por el
+   índice. La clave '_indice' no calza con el filtro de años /^\d{4}$/ que usan las
+   demás lecturas de 'archivos', así que no contamina ninguna lista. */
+let INDICE_ARCHIVOS_CACHE = null;
+async function leerIndiceArchivos(){
+  if(INDICE_ARCHIVOS_CACHE) return INDICE_ARCHIVOS_CACHE;
+  if(!FB_DB) return { anios: {}, respaldos: {} };
+  try{
+    const s = await FB_DB.ref('archivos/_indice').once('value');
+    const v = s.val();
+    if(v && (v.anios || v.respaldos)){ INDICE_ARCHIVOS_CACHE = { anios: v.anios || {}, respaldos: v.respaldos || {} }; return INDICE_ARCHIVOS_CACHE; }
+  }catch(e){}
+  try{
+    const sT = await FB_DB.ref('archivos').once('value');
+    const datos = sT.val() || {};
+    const idx = { anios: {}, respaldos: {} };
+    Object.keys(datos).filter(a => /^\d{4}$/.test(a)).forEach(a => { idx.anios[a] = { estudiantes: ((datos[a] || {}).estudiantes || []).length }; });
+    Object.keys(datos.respaldos || {}).filter(k => /^\d{4}-\d{2}$/.test(k)).forEach(k => { idx.respaldos[k] = true; });
+    INDICE_ARCHIVOS_CACHE = idx;
+    try{ await FB_DB.ref('archivos/_indice').set(idx); }catch(e2){}
+    return idx;
+  }catch(e){ return { anios: {}, respaldos: {} }; }
+}
+function indiceArchivosAnotar(ruta, valor){
+  if(!FB_DB) return;
+  try{
+    FB_DB.ref('archivos/_indice/' + ruta).set(valor).catch(() => {});
+    if(INDICE_ARCHIVOS_CACHE){
+      const partes = ruta.split('/'); let nodo = INDICE_ARCHIVOS_CACHE;
+      for(let i = 0; i < partes.length - 1; i++){ if(!nodo[partes[i]]) nodo[partes[i]] = {}; nodo = nodo[partes[i]]; }
+      nodo[partes[partes.length - 1]] = valor;
+    }
+  }catch(e){}
+}
 function poblarFiltroAnio(){
   const sel = $('filtro-anio'); if(!sel) return;
   const puede = (typeof puedeModulo === 'function') && puedeModulo('archivo');
@@ -1156,10 +1206,9 @@ function poblarFiltroAnio(){
     sel.innerHTML = h;
   };
   armar([]);
-  if(FB_DB){ FB_DB.ref('archivos').once('value').then(snap=>{
-    const datos = snap.val() || {};
-    armar(Object.keys(datos).filter(a=>/^\d{4}$/.test(a) && Number(a)!==actual && Number(a)!==actual+1).sort((a,b)=>Number(b)-Number(a)));
-  }).catch(()=>{}); }
+  leerIndiceArchivos().then(idx=>{
+    armar(Object.keys(idx.anios || {}).filter(a=>/^\d{4}$/.test(a) && Number(a)!==actual && Number(a)!==actual+1).sort((a,b)=>Number(b)-Number(a)));
+  }).catch(()=>{});
 }
 function cambioFiltroAnio(v){
   const actual = anioVigenteReal(); const n = Number(v);
@@ -2590,7 +2639,7 @@ async function respaldoAutomatico(){
     const mes = ahora.getFullYear() + '-' + String(ahora.getMonth() + 1).padStart(2, '0');
     const ref = FB_DB.ref('archivos/respaldos/' + mes);
     const s = await ref.once('value');
-    if(!s.exists()) await ref.set({ ts: Date.now(), por: p.nombre, datos: dbParaNube() });
+    if(!s.exists()){ await ref.set({ ts: Date.now(), por: p.nombre, datos: dbParaNube() }); indiceArchivosAnotar('respaldos/' + mes, true); }
   }catch(e){}
 }
 let ARCHIVO_AUTO_HECHO = false;
@@ -2613,6 +2662,7 @@ async function autoArchivarAnioAnterior(){
       const datos = (v[mes] || {}).datos;
       if(datos && datos.estudiantes && datos.instituto && String(datos.instituto.anio) === String(prev)){
         await FB_DB.ref('archivos/' + prev).set(datos);
+        indiceArchivosAnotar('anios/' + prev, { estudiantes: (datos.estudiantes || []).length });
         if(typeof poblarFiltroAnio === 'function') poblarFiltroAnio();
         if(typeof sincronizarConsulta2027 === 'function') sincronizarConsulta2027();
         break;
@@ -2625,8 +2675,8 @@ async function renderRespaldoInfo(){
   const el = $('respaldo-info'); if(!el) return;
   if(!FB_DB){ el.textContent = 'Sin conexión con la nube.'; return; }
   try{
-    const s = await FB_DB.ref('archivos/respaldos').once('value');
-    const v = s.val() || {}; const meses = Object.keys(v).filter(k => /^\d{4}-\d{2}$/.test(k)).sort();
+    const idxR = await leerIndiceArchivos();
+    const meses = Object.keys(idxR.respaldos || {}).filter(k => /^\d{4}-\d{2}$/.test(k)).sort();
     el.textContent = meses.length ? ('Último respaldo automático: ' + meses[meses.length - 1] + ' · ' + meses.length + ' respaldo(s) guardado(s) en la nube.') : 'Aún no hay respaldos automáticos: el primero se guarda solo en el próximo ingreso del dueño.';
   }catch(e){ el.textContent = 'No se pudo consultar el historial de respaldos.'; }
 }
