@@ -1175,7 +1175,7 @@ async function leerIndiceArchivos(){
     const datos = sT.val() || {};
     const idx = { anios: {}, respaldos: {} };
     Object.keys(datos).filter(a => /^\d{4}$/.test(a)).forEach(a => { idx.anios[a] = { estudiantes: ((datos[a] || {}).estudiantes || []).length }; });
-    Object.keys(datos.respaldos || {}).filter(k => /^\d{4}-\d{2}$/.test(k)).forEach(k => { idx.respaldos[k] = true; });
+    Object.keys(datos.respaldos || {}).filter(k => /^\d{4}-\d{2}(-\d{2})?$/.test(k)).forEach(k => { idx.respaldos[k] = true; });
     INDICE_ARCHIVOS_CACHE = idx;
     try{ await FB_DB.ref('archivos/_indice').set(idx); }catch(e2){}
     return idx;
@@ -2629,17 +2629,26 @@ function exportarSIMAT(){
 }
 
 /* ================= RESPALDO AUTOMÁTICO MENSUAL ================= */
-let RESPALDO_HECHO = false;
+let RESPALDO_DIA = '';
+function fechaBogota(d){ try{ return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Bogota', year: 'numeric', month: '2-digit', day: '2-digit' }).format(d); }catch(e){ return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); } }
+function horaBogota(d){ try{ return Number(new Intl.DateTimeFormat('en-US', { timeZone: 'America/Bogota', hour: '2-digit', hourCycle: 'h23' }).format(d)); }catch(e){ return d.getHours(); } }
+/* Respaldo automático DIARIO a las 8:00 p. m. (hora de Colombia), orden de Andres
+   2026-12-14 (antes era mensual). Lo toma la sesión del dueño: si la plataforma está
+   abierta a esa hora, se guarda a las 8 (hay revisión cada 5 minutos); si nadie la
+   tenía abierta, al siguiente ingreso se completa el del día anterior y a las 8 p. m.
+   el de ese día. Cada respaldo queda en archivos/respaldos/{AAAA-MM-DD} con su hora
+   real de guardado en ts. Los respaldos mensuales viejos ({AAAA-MM}) se conservan. */
 async function respaldoAutomatico(){
-  if(RESPALDO_HECHO) return; RESPALDO_HECHO = true;
   try{
     if(!FB_DB || (typeof MODO_ARCHIVO !== 'undefined' && MODO_ARCHIVO) || (typeof SIMULANDO !== 'undefined' && SIMULANDO)) return;
     const p = perfilActual(); if(!p || p.rol !== 'owner') return;
     const ahora = new Date();
-    const mes = ahora.getFullYear() + '-' + String(ahora.getMonth() + 1).padStart(2, '0');
-    const ref = FB_DB.ref('archivos/respaldos/' + mes);
+    const objetivo = horaBogota(ahora) >= 20 ? fechaBogota(ahora) : fechaBogota(new Date(ahora.getTime() - 86400000));
+    if(RESPALDO_DIA === objetivo) return;
+    RESPALDO_DIA = objetivo;
+    const ref = FB_DB.ref('archivos/respaldos/' + objetivo);
     const s = await ref.once('value');
-    if(!s.exists()){ await ref.set({ ts: Date.now(), por: p.nombre, datos: dbParaNube() }); indiceArchivosAnotar('respaldos/' + mes, true); }
+    if(!s.exists()){ await ref.set({ ts: Date.now(), por: p.nombre, datos: dbParaNube() }); indiceArchivosAnotar('respaldos/' + objetivo, true); }
   }catch(e){}
 }
 let ARCHIVO_AUTO_HECHO = false;
@@ -2657,7 +2666,7 @@ async function autoArchivarAnioAnterior(){
     if(sArch.exists()) return;
     const sRes = await FB_DB.ref('archivos/respaldos').once('value');
     const v = sRes.val() || {};
-    const meses = Object.keys(v).filter(k => /^\d{4}-\d{2}$/.test(k) && k.indexOf(prev + '-') === 0).sort().reverse();
+    const meses = Object.keys(v).filter(k => /^\d{4}-\d{2}(-\d{2})?$/.test(k) && k.indexOf(prev + '-') === 0).sort().reverse(); /* acepta respaldos mensuales y diarios; gana el más reciente */
     for(const mes of meses){
       const datos = (v[mes] || {}).datos;
       if(datos && datos.estudiantes && datos.instituto && String(datos.instituto.anio) === String(prev)){
@@ -2676,7 +2685,7 @@ async function renderRespaldoInfo(){
   if(!FB_DB){ el.textContent = 'Sin conexión con la nube.'; return; }
   try{
     const idxR = await leerIndiceArchivos();
-    const meses = Object.keys(idxR.respaldos || {}).filter(k => /^\d{4}-\d{2}$/.test(k)).sort();
+    const meses = Object.keys(idxR.respaldos || {}).filter(k => /^\d{4}-\d{2}(-\d{2})?$/.test(k)).sort();
     el.textContent = meses.length ? ('Último respaldo automático: ' + meses[meses.length - 1] + ' · ' + meses.length + ' respaldo(s) guardado(s) en la nube.') : 'Aún no hay respaldos automáticos: el primero se guarda solo en el próximo ingreso del dueño.';
   }catch(e){ el.textContent = 'No se pudo consultar el historial de respaldos.'; }
 }
@@ -7703,6 +7712,9 @@ function sesionVencida(){
   }
 }
 setInterval(sesionVencida, 60000);
+/* Revisión del respaldo diario: si la plataforma queda abierta, el respaldo de las
+   8:00 p. m. se toma solo al llegar la hora (respaldoAutomatico decide según el día). */
+setInterval(()=>{ if(typeof respaldoAutomatico === 'function') respaldoAutomatico(); }, 300000);
 </script>
 
 <script>
