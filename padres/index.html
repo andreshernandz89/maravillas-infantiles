@@ -419,7 +419,12 @@ async function consultar(){
      asignaba en la rama de aspirantes sin consulta — al firmar o enviar, la página
      respondía «Vuelve a consultar el documento del estudiante» y no enviaba nada
      (caso Eliana Rosales, acudiente de Kristyn Viloria). */
-  if(proceso){ PROCESO_ACTUAL = proceso; DOC_CONSULTADO = ($('doc').value || '').trim(); }
+  /* (2026-12-14) Asignación INCONDICIONAL: si el estudiante recién consultado NO tiene
+     proceso, PROCESO_ACTUAL debe quedar en null. Antes solo se asignaba cuando había
+     proceso, y al consultar a otro estudiante sin recargar la página sobrevivía el
+     proceso del anterior y la vista 2027 lo pintaba (con sus firmas) en la sesión
+     equivocada (caso Avril Fang / Alessandro Mendoza, 2026-12-14). */
+  PROCESO_ACTUAL = proceso || null; DOC_CONSULTADO = proceso ? ($('doc').value || '').trim() : '';
   if(btn){ btn.disabled = false; btn.textContent = 'Consultar'; }
   if(!datos && !proceso){
     if(estadoConsulta === 'red'){ err.innerHTML = '<div class="error">No pudimos conectarnos con el colegio. Revisa tu conexión a internet e inténtalo de nuevo.</div>'; return; }
@@ -799,6 +804,7 @@ function cerrarSesion(){
   const u = $('login-usuario'); if(u) u.value = '';
   const cl = $('login-clave'); if(cl) cl.value = '';
   $('resultado').innerHTML = ''; $('error').innerHTML = '';
+  PROCESO_ACTUAL = null; DOC_CONSULTADO = ''; CLAVE_ACTUAL = ''; /* (2026-12-14) nada del estudiante anterior sobrevive al cierre de sesión */
   const b = $('barra-sesion'); if(b) b.style.display = 'none';
    const ac2 = $('accesos'); if(ac2) ac2.style.display = 'none';
   const c = $('card-login'); if(c) c.style.display = '';
@@ -1186,6 +1192,16 @@ async function elegirAnioConsulta(anio){
   if(sigE && String(anio) === sigE){
     DATOS_FORZADOS = null;
     const d = DATOS_BASE || DATOS_ACTUAL;
+    /* (2026-12-14) El proceso solo se pinta si es del estudiante consultado (su documento
+       coincide); y si aún no tiene matrícula ni proceso, la tarjeta lleva el botón al
+       formulario — en la vista 2026 ese botón ya existía, pero la consulta abre en la
+       vista del año siguiente y aquí faltaba (caso Avril Fang, 2026-12-14). */
+    const SIG_E = { 'PÁRVULO': 'PRE-JARDÍN', 'PRE-JARDÍN': 'JARDÍN', 'JARDÍN': 'TRANSICIÓN', 'TRANSICIÓN': 'PRIMERO', 'PRIMERO': 'SEGUNDO', 'SEGUNDO': 'TERCERO', 'TERCERO': 'CUARTO', 'CUARTO': 'QUINTO' };
+    const gSigE = SIG_E[String(d.gradoActual || '').trim().toUpperCase()] || '';
+    const procVigente = !!(PROCESO_ACTUAL && normDoc(DOC_CONSULTADO || '') === normDoc(d.docNumero || '') && !procesoYaCompleto(PROCESO_ACTUAL));
+    const btnMatriE = (!proxE && gSigE && !procVigente)
+      ? '<a href="/matricula2027/?doc=' + encodeURIComponent(d.docNumero || '') + '&grado=' + encodeURIComponent(gSigE) + '" style="display:block;text-align:center;text-decoration:none;background:#13213F;color:#fff;border-radius:12px;padding:14px;font-size:1.05rem;font-weight:700;box-shadow:0 4px 12px rgba(15,71,184,.3);margin-top:12px">📝 Llenar el formulario de matrícula ' + esc(sigE) + '</a>'
+      : '';
     const card = proxE
       ? '<div class="card" style="text-align:center;padding:26px 18px"><div style="font-size:2.4rem">🎓</div>'
       + '<h2 style="margin:8px 0 4px">¡Ya está matriculado para el ' + esc(proxE.anio) + '!</h2>'
@@ -1194,7 +1210,7 @@ async function elegirAnioConsulta(anio){
       : '<div class="card" style="text-align:center;padding:26px 18px"><div style="font-size:2.4rem">📋</div>'
       + '<h2 style="margin:8px 0 4px">El año lectivo ' + esc(d.anio || '') + ' ya terminó</h2>'
       + '<p style="margin:4px 0"><strong>' + esc(((d.apellidos || '') + ' ' + (d.nombres || '')).trim()) + '</strong> aún no está matriculado(a) para el año lectivo ' + esc(sigE) + '.</p>'
-      + '<p class="nota" style="margin-top:8px">Para asegurar su cupo en el ' + esc(sigE) + ', completa el proceso de matrícula en esta misma consulta: actualiza los datos y firma la autorización y el contrato. Si ya lo hiciste, el colegio lo está procesando.</p></div>';
+      + '<p class="nota" style="margin-top:8px">Para asegurar su cupo en el ' + esc(sigE) + ', llena el formulario de matrícula: entra con la información del estudiante ya diligenciada, solo revisa y corrige lo que haya cambiado. Al enviarlo, aquí mismo podrás seguir el proceso y firmar la autorización y el contrato. Si ya lo hiciste, el colegio lo está procesando.</p>' + btnMatriE + '</div>';
     const resE = document.getElementById('resultado');
     const fakeProx = { tareas: [], novedades: [1], pagos: {}, calendario: [1] };
     const fmtPP = v => '$' + Number(v || 0).toLocaleString('es-CO');
@@ -1210,7 +1226,7 @@ async function elegirAnioConsulta(anio){
       + '<label for="docs-files">Archivos</label><input type="file" id="docs-files" multiple accept="image/*,.pdf">'
       + '<button class="btn-pri" onclick="enviarDocumentos()">Enviar documentos</button><div id="docs-msg"></div><input type="file" id="docs-files-ranura" style="display:none" multiple accept="image/*,.pdf" onchange="enviarArchivosRanura(this)"></div>'
       : '<div class="card" id="' + idS + '" style="display:none"><p style="margin:0">📅 Esta información estará disponible cuando comience el año lectivo ' + esc(sigE) + '.</p></div>').join('');
-    if(resE) resE.innerHTML = (PROCESO_ACTUAL && !procesoYaCompleto(PROCESO_ACTUAL) ? procesoHTML(PROCESO_ACTUAL) + firmaAutorizacionHTML(PROCESO_ACTUAL) + firmaContratoHTML(PROCESO_ACTUAL) : '') + selectorAniosHTML(d) + card + botonesHTML(fakeProx) + stubsProx;
+    if(resE) resE.innerHTML = (procVigente ? procesoHTML(PROCESO_ACTUAL) + firmaAutorizacionHTML(PROCESO_ACTUAL) + firmaContratoHTML(PROCESO_ACTUAL) : '') + selectorAniosHTML(d) + card + botonesHTML(fakeProx) + stubsProx;
     MOD_ACTIVO = null;
     return;
   }
