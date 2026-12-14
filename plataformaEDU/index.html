@@ -2659,7 +2659,7 @@ async function migrarDocumentosADrive(){
   }catch(e){}
   MIGRA_DRIVE_CORRIENDO = false;
   MIGRA_DRIVE_TOTAL += n;
-  if(!pendientes){ MIGRA_DRIVE_LISTA = true; migraDriveInfo('☁ Documentos en Drive: todos los documentos de la plataforma están guardados en el Drive del colegio (' + MIGRA_DRIVE_TOTAL + ' migrados desde esta sesión).'); }
+  if(!pendientes){ MIGRA_DRIVE_LISTA = true; migraDriveInfo('☁ Documentos en Drive: todos los documentos de la plataforma están guardados en el Drive del colegio (' + MIGRA_DRIVE_TOTAL + ' migrados desde esta sesión).'); try{ FB_DB.ref('consulta2027/migracionDrive').set({ completa: true, ts: Date.now(), total: MIGRA_DRIVE_TOTAL }).catch(function(){}); }catch(e){} }
   else if(MIGRA_DRIVE_TOTAL || n) migraDriveInfo('☁ Migración a Drive en curso: ' + MIGRA_DRIVE_TOTAL + ' documento(s) migrados; quedan ' + pendientes + ' por migrar (sigue sola por tandas).');
 }
 function programarMigracionDrive(){
