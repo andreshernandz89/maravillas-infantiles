@@ -755,6 +755,20 @@ function pagoHistorial(){
   });
   return hh;
 }
+/* ===== Puente a Google Drive: los archivos NUEVOS se guardan en el Drive del colegio =====
+   Firebase solo guarda el enlace. Si la subida a Drive falla, el archivo viaja como antes
+   dentro del envío: nunca se pierde un envío por culpa del puente. */
+const PUENTE_DRIVE_URL = 'https://script.google.com/macros/s/AKfycbzx97nTVPPJeYrrvBqA5NnyMzDEpBbzwF8AC700clizDLXNo1TA8iyxMHDSjQkju_HK/exec';
+const PUENTE_DRIVE_CLAVE = 'CEMI-DRIVE-2026';
+async function subirArchivoADrive(d){
+  if(!d || !d.b64) return d;
+  try{
+    const r = await fetch(PUENTE_DRIVE_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify({ clave: PUENTE_DRIVE_CLAVE, nombre: d.nombre || 'documento', tipo: d.tipo || '', b64: d.b64 }) });
+    const j = await r.json();
+    if(j && j.ok && j.id) return { nombre: d.nombre || 'documento', tipo: d.tipo || '', drive: j.id, driveUrl: j.url || ('https://drive.google.com/uc?id=' + j.id), tam: Math.round(String(d.b64).length * 3 / 4) };
+  }catch(e){}
+  return d;
+}
 async function enviarPagoPension(){
   const msg = $('pago-msg'); if(!msg) return;
   const pon = t => { msg.innerHTML = '<div class="error">' + t + '</div>'; };
@@ -765,7 +779,7 @@ async function enviarPagoPension(){
   if(f.size > 6 * 1024 * 1024){ pon('El archivo pesa más de 6 MB. Toma una foto más liviana.'); return; }
   msg.innerHTML = '<p class="nota">Enviando tu comprobante…</p>';
   try{
-    const comp = await leerComprobante(f);
+    const comp = await subirArchivoADrive(await leerComprobante(f));
     const d = DATOS_ACTUAL;
     const sol = { ts: Date.now(), estado: 'PENDIENTE', tipoSolicitud: 'PAGO_PENSION', clave: CLAVE_ACTUAL, estudiante: (((d.apellidos || '') + ' ' + (d.nombres || '')).trim()), grado: d.gradoActual || '', docTipo: d.docTipo || '', docNumero: d.docNumero || '', genero: d.genero || '', tipo: 'PAGO_PENSION', valor: (function(){ const sel = $('pago-concepto'); return sel ? Number(sel.value || 0) : ((d.pagos && d.pagos.deuda) || 0); })(), meses: (function(){ const sel = $('pago-concepto'); return sel && sel.options[sel.selectedIndex] ? (sel.options[sel.selectedIndex].getAttribute('data-m') || '') : ((d.pagos && d.pagos.pendientes) || []).join(', '); })(), comprobante: comp };
     const r = await fetch(RTDB + '/solicitudesCert.json', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(sol) });
@@ -1044,7 +1058,9 @@ function documentosConsultaHTML(d){
   return s;
 }
 function verDocumentoConsulta(i){
-  const d = DATOS_ACTUAL; const doc = d && Array.isArray(d.documentos) ? d.documentos[i] : null; if(!doc || !doc.b64) return;
+  const d = DATOS_ACTUAL; const doc = d && Array.isArray(d.documentos) ? d.documentos[i] : null; if(!doc) return;
+  if(doc.driveUrl || doc.drive){ window.open(doc.driveUrl || ('https://drive.google.com/uc?id=' + doc.drive), '_blank'); return; }
+  if(!doc.b64) return;
   try{
     const bin = atob(doc.b64); const arr = new Uint8Array(bin.length);
     for(let k = 0; k < bin.length; k++) arr[k] = bin.charCodeAt(k);
@@ -1065,7 +1081,7 @@ async function enviarDocumentosLista(files, categoria){
   msg.innerHTML = '<p class="nota">Enviando tus documentos…</p>';
   try{
     const adjuntos = [];
-    for(const f of files){ const d = await leerDocumentoPadre(f); if(d) adjuntos.push(d); }
+    for(const f of files){ const d = await leerDocumentoPadre(f); if(d) adjuntos.push(await subirArchivoADrive(d)); }
     if(!adjuntos.length){ pon('No se envió ningún documento.'); return; }
     const sol = { ts: Date.now(), estado: 'PENDIENTE', tipoSolicitud: 'DOCUMENTO', clave: CLAVE_ACTUAL, estudiante: (((d.apellidos || '') + ' ' + (d.nombres || '')).trim()), grado: d.gradoActual || '', docTipo: d.docTipo || '', docNumero: d.docNumero || '', genero: d.genero || '', tipo: 'DOCUMENTO', valor: 0, categoria: categoria || 'Otro', adjuntos: adjuntos };
     const r = await fetch(RTDB + '/solicitudesCert.json', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(sol) });
@@ -1144,7 +1160,7 @@ async function enviarDocumentosAspLista(files, categoria){
   if(msg) msg.innerHTML = '<p class="nota">Enviando tu documento…</p>';
   try{
     const adjuntos = [];
-    for(const f of files){ const d = await leerDocumentoPadre(f); if(d) adjuntos.push(d); }
+    for(const f of files){ const d = await leerDocumentoPadre(f); if(d) adjuntos.push(await subirArchivoADrive(d)); }
     if(!adjuntos.length){ pon('No se envió ningún documento.'); return; }
     const sol = { ts: Date.now(), estado: 'PENDIENTE', tipoSolicitud: 'DOCUMENTO', clave: CLAVE_ACTUAL, estudiante: p.nombre || '', grado: p.grado || '', docTipo: '', docNumero: DOC_CONSULTADO, genero: '', tipo: 'DOCUMENTO', valor: 0, categoria: categoria || 'Otro', adjuntos: adjuntos };
     const r = await fetch(RTDB + '/solicitudesCert.json', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(sol) });
@@ -1490,7 +1506,7 @@ async function enviarSolicitudCert(){
   if(f.size > 6 * 1024 * 1024){ pon('El archivo pesa más de 6 MB. Toma una foto más liviana.'); return; }
   msg.innerHTML = '<p class="nota">Enviando tu solicitud…</p>';
   try{
-    const comp = await leerComprobante(f);
+    const comp = await subirArchivoADrive(await leerComprobante(f));
     const d = DATOS_ACTUAL;
     const proxCert = (tipo === 'matricula' && d.proxAnio) ? d.proxAnio : null;
     const sol = { ts: Date.now(), estado: 'PENDIENTE', clave: CLAVE_ACTUAL, estudiante: (((d.apellidos || '') + ' ' + (d.nombres || '')).trim()), grado: proxCert ? (proxCert.grado || d.gradoActual || '') : (d.gradoActual || ''), anioDestino: proxCert ? String(proxCert.anio || '') : '', docTipo: d.docTipo || '', docNumero: d.docNumero || '', genero: d.genero || '', tipo: tipo, valor: d.precioCert || 12000, comprobante: comp };
@@ -1574,11 +1590,12 @@ document.getElementById('doc').addEventListener('keydown', e=>{ if(e.key==='Ente
 <script>
 let DOC_CAL = null;
 fetch('https://plataforma-cemi-default-rtdb.firebaseio.com/consulta2027/docCalendario.json').then(r => r.json()).then(d => {
-  if(d && d.nombre && d.b64){ DOC_CAL = d; document.getElementById('doc-cal-nombre').textContent = d.nombre; document.getElementById('doc-cal-card').style.display = ''; }
+  if(d && d.nombre && (d.b64 || d.drive)){ DOC_CAL = d; document.getElementById('doc-cal-nombre').textContent = d.nombre; document.getElementById('doc-cal-card').style.display = ''; }
 }).catch(()=>{});
 const detVisible = d => /^importado del documento/i.test(String(d || '').trim()) ? '' : (d || '');
 function verDocCalendario(){
   if(!DOC_CAL) return;
+  if(DOC_CAL.driveUrl || DOC_CAL.drive){ window.open(DOC_CAL.driveUrl || ('https://drive.google.com/uc?id=' + DOC_CAL.drive), '_blank'); return; }
   try{
     const bin = atob(DOC_CAL.b64); const arr = new Uint8Array(bin.length);
     for(let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
