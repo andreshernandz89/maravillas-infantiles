@@ -3404,7 +3404,7 @@ function matriDevolverAdmitido(id){
   renderMatriculas();
   alert('✅ Solicitud devuelta a Admitidos.');
 }
-function escucharNube(){ if(!FB_DB) return; FB_DB.ref('cemiDB').on('value', snap=>{ const datos = snap.val(); if(!datos) return; if(Date.now() - ultimoEnvioNube < 1500) return; const antes = hashDe(dbParaNube()); aplicarDatosNube(datos); if(hashDe(dbParaNube()) === antes) return; const ae = document.activeElement; if(ae && (ae.tagName==='TEXTAREA' || ae.tagName==='SELECT' || ae.tagName==='INPUT')) return; if(!$('app').classList.contains('hidden')){ refrescarSelectsCursos(); renderTodo(); const act = document.querySelector('nav.tabs button.activo'); if(act) verTab(act.dataset.tab); aplicarPermisos(); } }); }
+function escucharNube(){ if(!FB_DB) return; FB_DB.ref('cemiDB').on('value', snap=>{ const datos = snap.val(); if(!datos) return; NUBE_LISTA = true; if(Date.now() - ultimoEnvioNube < 1500) return; const antes = hashDe(dbParaNube()); aplicarDatosNube(datos); if(hashDe(dbParaNube()) === antes) return; const ae = document.activeElement; if(ae && (ae.tagName==='TEXTAREA' || ae.tagName==='SELECT' || ae.tagName==='INPUT')) return; if(!$('app').classList.contains('hidden')){ refrescarSelectsCursos(); renderTodo(); const act = document.querySelector('nav.tabs button.activo'); if(act) verTab(act.dataset.tab); aplicarPermisos(); } }); }
 function restablecerClavePerfil(id){ const p = perfiles().find(x=>x.id===id); if(!p) return; alert('La contraseña de ' + p.nombre + ' solo la puede cambiar ella misma en «Mi perfil». Si la olvidó y no puede entrar, avísame por el chat y se la restablezco desde la consola.'); }
 async function sincronizarCorreoPerfil(p, nuevo){
   if(!nuevo || nuevo === (p.email || '')) return true;
@@ -7792,9 +7792,27 @@ if(FB_AUTH){
   FB_AUTH.onAuthStateChanged(async user=>{
     if(!user){ sessionStorage.removeItem('bol_auth'); sessionStorage.removeItem('bol_perfil'); sessionStorage.removeItem('bol_login_ts'); if(window.__ocultarSplash) window.__ocultarSplash(); return; }
     try{
-      const snap = await FB_DB.ref('cemiDB').once('value');
-      const hayNube = !!snap.val();
-      if(hayNube) aplicarDatosNube(snap.val());
+      let nubeLlego = false;
+      try{
+        const promNube = FB_DB.ref('cemiDB').once('value');
+        promNube.catch(()=>{});
+        const snap = await Promise.race([promNube, new Promise(res => setTimeout(() => res(null), 25000))]);
+        if(snap && snap.val()){ nubeLlego = true; aplicarDatosNube(snap.val()); }
+      }catch(e){ console.error(e); }
+      if(!nubeLlego){
+        let local = null;
+        try{ const t = localStorage.getItem(LS_KEY); if(t) local = JSON.parse(t); }catch(e){}
+        if(!local || !local.instituto){ try{ const t2 = await idbLeer(IDB_CLAVE); if(t2) local = JSON.parse(t2); }catch(e){} }
+        if(local && local.instituto && Array.isArray(local.cursos)){
+          DB = local; if(!Array.isArray(DB.tareas)) DB.tareas = []; saneamientoNube(); nombresEnMayuscula();
+          const d0 = dbParaNube(); CLAVES_NUBE.forEach(k=>{ hashNube[k] = hashDe(d0[k]); });
+        } else {
+          const gb8 = $('gate-btn'); if(gb8) gb8.disabled = false;
+          $('gate-error').textContent = 'La nube está tardando demasiado en responder y este equipo no tiene una copia local de los datos. Revisa tu conexión e inténtalo de nuevo.';
+          try{ await FB_AUTH.signOut(); }catch(e){}
+          return;
+        }
+      }
       PERFILES_BASE.forEach(b=>{ if(b.email){ const p = DB.perfiles.find(x=>x.id===b.id); if(p && !p.email) p.email = b.email; } });
       const correo = (user.email || '').toLowerCase();
       let p = perfiles().find(x=>(x.email || '').toLowerCase() === correo && correo);
@@ -7808,7 +7826,7 @@ if(FB_AUTH){
       if(simReal && !simValida) sessionStorage.removeItem('bol_perfil_real');
       sessionStorage.setItem('bol_auth','1'); sessionStorage.setItem('bol_perfil', simValida ? simId : p.id);
       if(!sessionStorage.getItem('bol_login_ts')) sessionStorage.setItem('bol_login_ts', String(Date.now()));
-      NUBE_LISTA = true;
+      NUBE_LISTA = nubeLlego;
       try{ await FB_DB.ref('uidPorPerfil/' + p.id).set(user.uid); }catch(e){}
       try{ await FB_DB.ref('usuarioPorUid/' + user.uid).set(p.usuario || ''); }catch(e){}
       if(!p.info) p.info = {};
@@ -7828,6 +7846,7 @@ if(FB_AUTH){
       iniciarCertSolicitudes();
       mostrarApp();
       $('gate-error').textContent = '';
+      if(!nubeLlego){ setTimeout(()=>{ if(window.mostrarToast) window.mostrarToast('Ingresaste con la copia guardada en este equipo porque la nube está respondiendo muy lento. Tus cambios se guardan aquí y se suben solos en cuanto la nube responda.', 'error'); }, 700); }
     }catch(err){ console.error(err); if(window.__ocultarSplash) window.__ocultarSplash(); const gb1 = $('gate-btn'); if(gb1) gb1.disabled = false; $('gate-error').textContent = 'Error conectando con la nube. Revisa tu conexión e inténtalo de nuevo.'; }
   });
 }
