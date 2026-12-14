@@ -1107,7 +1107,7 @@ function programarSyncInicialConsulta(){
   if(SYNC_INICIAL_HECHA || SYNC_INICIAL_TIMER) return;
   SYNC_INICIAL_TIMER = setTimeout(()=>{ SYNC_INICIAL_TIMER = null; SYNC_INICIAL_HECHA = true; if(typeof sincronizarConsulta2027 === 'function') sincronizarConsulta2027(false); }, 6000);
 }
-function aplicarDatosNube(datos){ if (typeof MODO_ARCHIVO !== 'undefined' && MODO_ARCHIVO) return; NUBE_YA_APLICO = true; DB = datos; if(!Array.isArray(DB.tareas)) DB.tareas = []; saneamientoNube(); nombresEnMayuscula(); if(typeof respaldoAutomatico === 'function') respaldoAutomatico(); if(typeof autoArchivarAnioAnterior === 'function') autoArchivarAnioAnterior(); if(typeof fusionarPagosWallet === 'function') fusionarPagosWallet(); programarSyncInicialConsulta(); if(typeof programarSyncConsultaAuto === 'function') programarSyncConsultaAuto(); guardarCopiaLocal(); const d = dbParaNube(); CLAVES_NUBE.forEach(k=>{ hashNube[k] = hashDe(d[k]); }); }
+function aplicarDatosNube(datos){ if (typeof MODO_ARCHIVO !== 'undefined' && MODO_ARCHIVO) return; NUBE_YA_APLICO = true; DB = datos; if(!Array.isArray(DB.tareas)) DB.tareas = []; saneamientoNube(); nombresEnMayuscula(); if(typeof respaldoAutomatico === 'function') respaldoAutomatico(); if(typeof autoArchivarAnioAnterior === 'function') autoArchivarAnioAnterior(); if(typeof fusionarPagosWallet === 'function') fusionarPagosWallet(); programarSyncInicialConsulta(); programarMigracionDrive(); if(typeof programarSyncConsultaAuto === 'function') programarSyncConsultaAuto(); guardarCopiaLocal(); const d = dbParaNube(); CLAVES_NUBE.forEach(k=>{ hashNube[k] = hashDe(d[k]); }); }
 let MATRI = {}, MATRI_ACTIVO = false, MATRI_SEL = '';
 let CERTSOL = {}, CERTSOL_ACTIVO = false;
 const PRECIO_CERT = 12000;
@@ -2568,6 +2568,103 @@ function copiaDocNube(a, extra){
   if(a.drive){ o.drive = a.drive; o.driveUrl = a.driveUrl || ''; if(a.tam) o.tam = a.tam; }
   else o.b64 = a.b64 || '';
   return o;
+}
+
+/* ===== Migración automática de documentos viejos a Drive (solo el dueño, por tandas) =====
+   Recorre fichas, matrículas y solicitudes buscando documentos que aún viven como b64 en
+   Firebase y los sube a Drive; SOLO reemplaza el b64 por el enlace cuando Drive confirma.
+   Si algo falla, el documento queda como está y se reintenta en la siguiente tanda.
+   Las firmas (HTML firmado) se quedan en Firebase: la plataforma usa su contenido para
+   enviar la copia por correo. */
+let MIGRA_DRIVE_CORRIENDO = false, MIGRA_DRIVE_LISTA = false, MIGRA_DRIVE_TOTAL = 0, MIGRA_PROG = false;
+function migraDriveInfo(txt){
+  try{
+    let el = document.getElementById('migra-drive-info');
+    if(!el){ const ref = document.getElementById('respaldo-info'); if(!ref) return; el = document.createElement('p'); el.className = 'ayuda'; el.id = 'migra-drive-info'; ref.parentNode.insertBefore(el, ref.nextSibling); }
+    el.textContent = txt;
+  }catch(e){}
+}
+async function migrarDocumentosADrive(){
+  if(MIGRA_DRIVE_CORRIENDO || MIGRA_DRIVE_LISTA) return;
+  if(typeof esOwner !== 'function' || !esOwner()) return;
+  if((typeof MODO_ARCHIVO !== 'undefined' && MODO_ARCHIVO) || (typeof SIMULANDO !== 'undefined' && SIMULANDO)) return;
+  MIGRA_DRIVE_CORRIENDO = true;
+  const MAX = 25; let n = 0; let pendientes = 0;
+  const duerme = ms => new Promise(r => setTimeout(r, ms));
+  try{
+    let cambioFichas = false;
+    for(const e of (DB.estudiantes || [])){
+      const docs = Array.isArray(e.documentos) ? e.documentos : [];
+      for(let i = 0; i < docs.length; i++){
+        const d = docs[i];
+        if(d && d.b64 && !d.drive){
+          if(n >= MAX){ pendientes++; continue; }
+          const dd = await subirDocADrive(d);
+          if(dd && dd.drive){ docs[i] = dd; cambioFichas = true; n++; await duerme(120); } else pendientes++;
+        }
+      }
+    }
+    if(cambioFichas){ guardar(); if(typeof sincronizarConsultaTrasDocs === 'function') sincronizarConsultaTrasDocs(); }
+    for(const mid of Object.keys(MATRI || {})){
+      const m = MATRI[mid]; const docs = m && Array.isArray(m.documentos) ? m.documentos : [];
+      let cambio = false;
+      for(let i = 0; i < docs.length; i++){
+        const d = docs[i];
+        if(d && d.b64 && !d.drive){
+          if(n >= MAX){ pendientes++; continue; }
+          const dd = await subirDocADrive(d);
+          if(dd && dd.drive){ docs[i] = dd; cambio = true; n++; await duerme(120); } else pendientes++;
+        }
+      }
+      if(cambio){ try{ await FB_DB.ref('matriculas2027/' + mid).update({ documentos: docs }); }catch(e){} }
+    }
+    const CATS_FIRMA = ['Autorización de uso de imagen (firmada)', 'Contrato de matrícula (firmado)'];
+    for(const sid of Object.keys(CERTSOL || {})){
+      const s = CERTSOL[sid]; if(!s) continue;
+      if(CATS_FIRMA.indexOf(s.categoria || '') >= 0) continue;
+      const cambios = {};
+      if(Array.isArray(s.adjuntos)){
+        let cambio = false;
+        for(let i = 0; i < s.adjuntos.length; i++){
+          const a = s.adjuntos[i];
+          if(a && a.b64 && !a.drive){
+            if(n >= MAX){ pendientes++; continue; }
+            const dd = await subirDocADrive(a);
+            if(dd && dd.drive){ s.adjuntos[i] = dd; cambio = true; n++; await duerme(120); } else pendientes++;
+          }
+        }
+        if(cambio) cambios.adjuntos = s.adjuntos;
+      }
+      if(s.comprobante && s.comprobante.b64 && !s.comprobante.drive){
+        if(n >= MAX){ pendientes++; }
+        else{
+          const dd = await subirDocADrive(s.comprobante);
+          if(dd && dd.drive){ s.comprobante = dd; cambios.comprobante = dd; n++; await duerme(120); } else pendientes++;
+        }
+      }
+      if(Object.keys(cambios).length){ try{ await FB_DB.ref('solicitudesCert/' + sid).update(cambios); }catch(e){} }
+    }
+    try{
+      const snap = await FB_DB.ref('consulta2027/docCalendario').once('value');
+      const dc = snap.val();
+      if(dc && dc.b64 && !dc.drive){
+        if(n >= MAX){ pendientes++; }
+        else{
+          const dd = await subirDocADrive(dc);
+          if(dd && dd.drive){ await FB_DB.ref('consulta2027/docCalendario').set({ nombre: dd.nombre, tipo: dd.tipo, drive: dd.drive, driveUrl: dd.driveUrl, ts: dc.ts || Date.now() }); n++; CAL_DOC = null; CAL_DOC_CARGADO = false; }
+          else pendientes++;
+        }
+      }
+    }catch(e){}
+  }catch(e){}
+  MIGRA_DRIVE_CORRIENDO = false;
+  MIGRA_DRIVE_TOTAL += n;
+  if(!pendientes){ MIGRA_DRIVE_LISTA = true; migraDriveInfo('☁ Documentos en Drive: todos los documentos de la plataforma están guardados en el Drive del colegio (' + MIGRA_DRIVE_TOTAL + ' migrados desde esta sesión).'); }
+  else if(MIGRA_DRIVE_TOTAL || n) migraDriveInfo('☁ Migración a Drive en curso: ' + MIGRA_DRIVE_TOTAL + ' documento(s) migrados; quedan ' + pendientes + ' por migrar (sigue sola por tandas).');
+}
+function programarMigracionDrive(){
+  if(MIGRA_PROG) return; MIGRA_PROG = true;
+  setTimeout(() => { migrarDocumentosADrive(); setInterval(migrarDocumentosADrive, 180000); }, 15000);
 }
 async function calInfoDocumento(){
   const el = $('cal-doc-actual'); if(!el || CAL_DOC_CARGADO || typeof FB_DB === 'undefined' || !FB_DB) return;
