@@ -1125,7 +1125,89 @@ function cargarLib(nombre){
   return _libsPromesas[nombre];
 }
 function dbParaNube(){ const o = {}; CLAVES_NUBE.forEach(k=>{ if(k==='perfiles'){ o[k] = (DB.perfiles||[]).map(p=>{ const q = Object.assign({}, p); delete q.clave; return q; }); } else { o[k] = (DB[k] === undefined ? null : DB[k]); } }); o.demo = false; return o; }
-function guardarNube(){ if(!FB_DB || !NUBE_LISTA) return; const datos = dbParaNube(); const cambios = {}; const enviados = []; CLAVES_NUBE.forEach(k=>{ const h = hashDe(datos[k]); if(hashNube[k] !== h){ cambios[k] = datos[k]; enviados.push([k, h]); } }); if(!enviados.length) return; ultimoEnvioNube = Date.now(); FB_DB.ref('cemiDB').update(cambios).then(()=>{ enviados.forEach(par=>{ hashNube[par[0]] = par[1]; }); }).catch(err=>{ console.error('Error subiendo a la nube', err); if(typeof window !== 'undefined' && typeof window.mostrarToast === 'function') window.mostrarToast('⚠️ No se pudieron subir tus cambios a la nube. Quedan en este equipo y la subida se reintentará automáticamente al volver la conexión.', 'error'); }); }
+/* ===== ESCRITURA POR API REST — VÍA ALTERNA (2026-12-15) =====
+   La base está sana por HTTPS (lectura, escritura y borrado en
+   ~0,4 s medidos hoy desde la consola y por shell), pero el
+   websocket del SDK se conecta y se cae en el mismo segundo en
+   bucle (sonda en vivo: transiciones conectado/desconectado el
+   mismo segundo) y NINGUNA escritura por esa vía recibe acuse: ni
+   la subida de claves de guardarNube, ni la aceptación de
+   documentos de Matrículas, ni el drenaje de solicitudes. Por eso
+   las escrituras importantes tienen ahora DOS vías: primero el SDK
+   con un tope corto (8 s) y, si no confirma a tiempo o rechaza, la
+   API REST de la misma base con el token vigente del usuario.
+   Ambas vías escriben EXACTAMENTE los mismos valores
+   (actualizaciones idempotentes): si el SDK confirma tarde, cuando
+   la REST ya confirmó, el resultado en el servidor es el mismo y
+   no hay efectos dobles. */
+async function fbREST(metodo, ruta, cuerpo, topeMs){
+  let base = String((typeof FB_CONFIG !== 'undefined' && FB_CONFIG && FB_CONFIG.databaseURL) || '');
+  while(base.charAt(base.length - 1) === '/') base = base.slice(0, -1);
+  if(!base) throw new Error('La plataforma no tiene configurada la dirección de la base de datos.');
+  const r = String(ruta || '').split('/').filter(s => s !== '').join('/');
+  let url = base + '/' + (r ? (r + '.json') : '.json');
+  let token = '';
+  try{ if(typeof FB_AUTH !== 'undefined' && FB_AUTH && FB_AUTH.currentUser) token = await FB_AUTH.currentUser.getIdToken(); }catch(e){ token = ''; }
+  if(token) url += '?auth=' + encodeURIComponent(token);
+  const tope = (typeof topeMs === 'number' && topeMs > 0) ? topeMs : 45000;
+  const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => { try{ ctrl.abort(); }catch(e){} }, tope) : null;
+  try{
+    const opts = { method: metodo, headers: {} };
+    if(ctrl) opts.signal = ctrl.signal;
+    if(cuerpo !== undefined && metodo !== 'GET' && metodo !== 'DELETE'){ opts.headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(cuerpo); }
+    const resp = await fetch(url, opts);
+    const txt = await resp.text();
+    let data = null;
+    try{ data = txt ? JSON.parse(txt) : null; }catch(e){ data = txt; }
+    if(!resp.ok){
+      let msg = 'HTTP ' + resp.status;
+      if(data && typeof data === 'object' && data.error) msg = (typeof data.error === 'string') ? data.error : ((data.error && data.error.message) || msg);
+      else if(typeof data === 'string' && data) msg = data;
+      throw new Error(msg);
+    }
+    return data;
+  }catch(e){
+    if(e && e.name === 'AbortError') throw new Error('La vía alterna (REST) no respondió en ' + Math.round(tope / 1000) + ' s.');
+    throw e;
+  }finally{ if(timer) clearTimeout(timer); }
+}
+/* Multipath en la raíz por REST: las claves del objeto son rutas
+   completas, igual que en FB_DB.ref().update(cambios). */
+function escribirMultipathREST(cambios){ return fbREST('PATCH', '', cambios, 120000); }
+/* Multipath con dos vías para la aceptación de documentos: resuelve
+   SOLO si el SDK confirma dentro del tope o si la REST confirma;
+   si ambas fallan, lanza un error con la causa real de cada vía. */
+async function guardarMultipathVias(promesaSdk, cambios, alIrPorREST){
+  let causaSdk = null;
+  const okSdk = await new Promise(res => {
+    let listo = false;
+    const timer = setTimeout(() => { if(!listo){ listo = true; causaSdk = 'la conexión en vivo no confirmó en 8 s'; res(false); } }, 8000);
+    Promise.resolve(promesaSdk).then(() => { if(!listo){ listo = true; clearTimeout(timer); res(true); } }, err => { if(!listo){ listo = true; clearTimeout(timer); causaSdk = err; res(false); } });
+  });
+  if(okSdk) return true;
+  if(typeof alIrPorREST === 'function') alIrPorREST();
+  try{ await escribirMultipathREST(cambios); return true; }
+  catch(errRest){ throw new Error(((errRest && errRest.message) || String(errRest)) + (causaSdk ? ' (la vía en vivo también falló: ' + ((causaSdk && causaSdk.message) || causaSdk) + ')' : '')); }
+}
+function guardarNube(){ if(!FB_DB || !NUBE_LISTA) return; const datos = dbParaNube(); const cambios = {}; const enviados = []; CLAVES_NUBE.forEach(k=>{ const h = hashDe(datos[k]); if(hashNube[k] !== h){ cambios[k] = datos[k]; enviados.push([k, h]); } }); if(!enviados.length) return; ultimoEnvioNube = Date.now(); subirCambiosNube(cambios, enviados); }
+/* Subida de las claves cambiadas (2026-12-15): primero el update()
+   del SDK con tope de 8 s; si no confirma, el MISMO objeto por REST
+   (PATCH al nodo de datos = la misma semántica del update()). Los
+   hashNube solo se marcan cuando UNA vía confirma, para que el eco
+   propio no rebote; si ambas fallan se avisa como antes y la
+   próxima guardarNube reintenta con los valores locales intactos. */
+function subirCambiosNube(cambios, enviados){
+  let cerrado = false;
+  const exito = () => { if(cerrado) return; cerrado = true; enviados.forEach(par=>{ hashNube[par[0]] = par[1]; }); };
+  const falloTotal = err => { if(cerrado) return; cerrado = true; console.error('Error subiendo a la nube', err); if(typeof window !== 'undefined' && typeof window.mostrarToast === 'function') window.mostrarToast('⚠️ No se pudieron subir tus cambios a la nube. Quedan en este equipo y la subida se reintentará automáticamente al volver la conexión.', 'error'); };
+  const viaREST = errSdk => { fbREST('PATCH', NODO_DB, cambios, 120000).then(exito, errRest => falloTotal(errRest || errSdk)); };
+  let promesa;
+  try{ promesa = FB_DB.ref(NODO_DB).update(cambios); }catch(e){ viaREST(e); return; }
+  let tardo = false;
+  const timer = setTimeout(() => { tardo = true; viaREST(null); }, 8000);
+  Promise.resolve(promesa).then(() => { if(!tardo){ clearTimeout(timer); exito(); } }, err => { if(!tardo){ clearTimeout(timer); viaREST(err); } });
+}
 function programarGuardarNube(){ if(timerNube) clearTimeout(timerNube); timerNube = setTimeout(guardarNube, 600); }
 function migrarModulosPerfiles(){ if(!Array.isArray(DB.perfiles)) return; const ACADEMICOS = ['panel','instituto','cursos','asignaturas','notas','boletines','final','asistencia','planeador','observador']; DB.perfiles.forEach(p=>{ if(!p || p.rol==='owner' || p.modulosV3) return; p.modulos = Array.isArray(p.modulos) ? p.modulos : []; const add = id=>{ if(!p.modulos.includes(id)) p.modulos.push(id); }; if(p.rol==='admin'){ MODULOS_TODOS.forEach(add); } else if(p.rol==='coord'){ ACADEMICOS.forEach(add); add('certificados'); add('matriculas'); } p.modulosV3 = true; }); DB.perfiles.forEach(p=>{ if(!p || p.modulosV4) return; p.modulos = Array.isArray(p.modulos) ? p.modulos : []; const add = id=>{ if(!p.modulos.includes(id)) p.modulos.push(id); }; if(p.rol==='admin'){ MODULOS_TODOS.forEach(add); } else if(p.rol==='coord'){ add('tareas'); add('rector'); } else if(p.rol==='docente'){ add('tareas'); } p.modulosV4 = true; }); DB.perfiles.forEach(p=>{ if(!p || p.modulosV5) return; p.modulos = Array.isArray(p.modulos) ? p.modulos : []; const add = id=>{ if(!p.modulos.includes(id)) p.modulos.push(id); }; if(p.rol==='admin'){ MODULOS_TODOS.forEach(add); } else if(p.rol==='coord'){ add('documentos'); } p.modulosV5 = true; }); DB.perfiles.forEach(p=>{ if(!p || p.modulosV6) return; p.modulos = Array.isArray(p.modulos) ? p.modulos : []; const add = id=>{ if(!p.modulos.includes(id)) p.modulos.push(id); }; if(p.rol==='admin'){ MODULOS_TODOS.forEach(add); } else if(p.rol==='coord'){ add('novedades'); } else if(p.rol==='docente'){ add('novedades'); } p.modulosV6 = true; }); }
 function saneamientoNube(){ migrarModulosPerfiles(); if(!DB.parciales) DB.parciales = {}; if(!DB.asistencia) DB.asistencia = {}; if(!DB.faltaMarca) DB.faltaMarca = {}; if(!DB.faltaAvisos) DB.faltaAvisos = {}; if(!DB.planeadores) DB.planeadores = {}; if(!DB.observadores) DB.observadores = {}; if(!Array.isArray(DB.auditoria)) DB.auditoria = []; if(!Array.isArray(DB.perfiles)) DB.perfiles = []; if(!Array.isArray(DB.perfilesEliminados)) DB.perfilesEliminados = []; if(!Array.isArray(DB.cursos)) DB.cursos = []; if(!Array.isArray(DB.estudiantes)) DB.estudiantes = []; if(!DB.notas) DB.notas = {}; if(!DB.extra) DB.extra = {}; Object.values(DB.asistencia||{}).forEach(pc=>Object.values(pc).forEach(dia=>{ Object.keys(dia).forEach(id=>{ if(dia[id]==='R') dia[id]='P'; }); }));  }
@@ -1555,7 +1637,8 @@ async function sondaProbarEscritura(){
     await paso('3) Borrado de la escritura pequeña', () => FB_DB.ref(ruta).remove());
     await paso('4) Escritura mediana (~200 KB)', () => FB_DB.ref(ruta).set({ ts: Date.now(), origen: 'sonda', relleno: new Array(200 * 1024 + 1).join('x') }));
     await paso('5) Borrado de la escritura mediana', () => FB_DB.ref(ruta).remove());
-    lineas.push('Fin de la prueba. Si la lectura responde pero las escrituras no, la conexión de la app está caída para escribir; si todo responde, el problema está en el tamaño o en la ruta de la escritura que falla.');
+    await paso('6) Escritura pequeña por REST (vía alterna)', async () => { await fbREST('PUT', ruta, { ts: Date.now(), origen: 'sonda-rest' }, 12000); await fbREST('DELETE', ruta, undefined, 12000); });
+    lineas.push('Fin de la prueba. Si la lectura responde pero las escrituras no, la conexión de la app está caída para escribir; si todo responde, el problema está en el tamaño o en la ruta de la escritura que falla. Si SOLO responde el paso 6), la vía alterna (REST) está sana y la plataforma ya la usa como respaldo para guardar.');
     pinta('');
   }catch(e){
     lineas.push('✘ La sonda se detuvo: ' + ((e && e.message) || e));
@@ -1641,7 +1724,8 @@ async function drenarSolicitudesAdj(){
       const pesados = solDrenable(sVivo);
       if(!pesados) continue;
       /* 1) Copia completa al nodo hermano; solo se sigue si CONFIRMA. */
-      const okSet = await conTope(FB_DB.ref('solicitudesAdj/' + sid).set(pesados), 60000);
+      let okSet = await conTope(FB_DB.ref('solicitudesAdj/' + sid).set(pesados), 8000);
+      if(!okSet){ try{ await fbREST('PUT', 'solicitudesAdj/' + sid, pesados, 120000); okSet = true; }catch(eRestSet){ okSet = false; } }
       if(!okSet) continue;
       /* 2) Si el registro cambió durante la copia, no se toca: la
             solicitud sigue intacta y la próxima pasada recopia y drena. */
@@ -1652,7 +1736,8 @@ async function drenarSolicitudesAdj(){
       const cambios = { tieneAdjuntos: true };
       if(pesados.adjuntos) cambios.adjuntos = sVivo2.adjuntos.map(metaD);
       if(pesados.comprobante) cambios.comprobante = metaD(sVivo2.comprobante);
-      const okUpd = await conTope(FB_DB.ref('solicitudesCert/' + sid).update(cambios), 30000);
+      let okUpd = await conTope(FB_DB.ref('solicitudesCert/' + sid).update(cambios), 8000);
+      if(!okUpd){ try{ await fbREST('PATCH', 'solicitudesCert/' + sid, cambios); okUpd = true; }catch(eRestUpd){ okUpd = false; } }
       if(!okUpd) continue;
       /* 3) Reflejo local: la caché conserva los archivos completos para
             esta sesión y el registro queda con metadatos + bandera,
@@ -3812,7 +3897,7 @@ async function matriGuardarDocsPadres(mid, solId){
     idsMarcar.forEach(idSol => { cambios['solicitudesCert/' + idSol + '/estado'] = 'ATENDIDA'; cambios['solicitudesCert/' + idSol + '/por'] = yo; cambios['solicitudesCert/' + idSol + '/tsResolucion'] = ahora; });
     if(Object.keys(cambios).length){
       ponProgreso('⏳ Guardando en la matrícula…');
-      try{ await conVigilante(FB_DB.ref().update(cambios), '⏳ Guardando en la matrícula…'); }
+      try{ await guardarMultipathVias(conVigilante(FB_DB.ref().update(cambios), '⏳ Guardando en la matrícula…'), cambios, () => ponProgreso('⏳ Guardando en la matrícula por la vía alterna…')); }
       catch(err){ quitaProgreso(); alert('No se guardaron los documentos: ' + ((err && err.message) || err) + '\n\nEl envío sigue PENDIENTE y no se marcó nada; revisa tu conexión e inténtalo de nuevo (los documentos no se duplican).'); renderMatriculas(); return; }
       /* Confirmado por el servidor: ahora sí se refleja en el estado local. */
       if(!Array.isArray(m.documentos)) m.documentos = [];
