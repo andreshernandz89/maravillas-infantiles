@@ -538,6 +538,14 @@ button.btn:hover{ background:var(--azul-osc); }
         <p class="ayuda">La plataforma guarda sola una copia completa de los datos en la nube en el primer ingreso de cada mes del dueño (owner). Solo el dueño puede hacer respaldos o descargar una copia manual.</p>
         <p class="ayuda" id="respaldo-info">Consultando el historial de respaldos…</p>
         <button class="btn btn-sec" id="btn-respaldo-manual" onclick="exportarDatos()">⬇ Descargar respaldo ahora (JSON)</button>
+        <div id="sonda-panel" class="hidden" style="margin-top:12px;border-top:1px dashed #cbd5e1;padding-top:10px">
+          <p class="ayuda" style="margin:0 0 2px"><strong>🔬 Diagnóstico de conexión y escritura (solo el dueño)</strong></p>
+          <p class="ayuda" id="sonda-sesion" style="margin:0"></p>
+          <p class="ayuda" id="sonda-conexion" style="margin:0"></p>
+          <p class="ayuda" id="sonda-transiciones" style="margin:0;white-space:pre-line"></p>
+          <div style="margin:8px 0"><button type="button" class="btn btn-sec mini" id="sonda-btn" onclick="sondaProbarEscritura()">🔎 Probar escritura</button></div>
+          <p class="ayuda" id="sonda-resultados" style="margin:0;white-space:pre-line"></p>
+        </div>
       </div>
     </section>
 
@@ -1462,6 +1470,99 @@ async function cargarAdjuntosSol(id){
     s._adjOk = true;
   }
   return s;
+}
+/* ===== SONDA DE DIAGNÓSTICO DE ESCRITURA (2026-12-15) =====
+   La base de datos está sana desde la consola (escritura instantánea,
+   carga baja), pero las escrituras hechas desde la plataforma quedan
+   sin acuse. Este panel —visible SOLO para el dueño, dentro de la
+   tarjeta de Respaldo— dice dónde se rompe la conexión de la app:
+   vigila en vivo el estado .info/connected con las transiciones de la
+   sesión y, SOLO cuando el dueño pulsa el botón, cronometra por
+   separado una lectura pequeña, una escritura pequeña y una escritura
+   de ~200 KB (cada una con su borrado) en la ruta de rasguño
+   NODO_DB + '/zzSondaEscritura', que NO está en CLAVES_NUBE ni tiene
+   ningún listener: no interfiere con la sincronización. Cada paso
+   tiene tope de 30 s y muestra el tiempo o el error exacto; si un paso
+   expira, la sonda sigue con el siguiente y nunca queda colgada. */
+const SONDA_APERTURA = new Date();
+let SONDA_INICIADA = false, SONDA_CONECTADO = null, SONDA_TRANSICIONES = [], SONDA_NUBE_TS = 0, SONDA_PROBANDO = false;
+function sondaHora(d){ try{ return (d || new Date()).toLocaleTimeString('es-CO', { hour12: false }); }catch(e){ return ''; } }
+function sondaPintar(){
+  const ses = document.getElementById('sonda-sesion'); if(!ses) return;
+  ses.textContent = '🕐 Sesión abierta a las ' + sondaHora(SONDA_APERTURA) + ' · Datos de la nube: ' + (SONDA_NUBE_TS ? ('aplicados (detectado a las ' + sondaHora(new Date(SONDA_NUBE_TS)) + ')') : 'todavía NO aplicados por completo');
+  const con = document.getElementById('sonda-conexion');
+  if(con) con.textContent = '🔌 Conexión con la nube: ' + (SONDA_CONECTADO === null ? 'sin datos aún' : (SONDA_CONECTADO ? '🟢 Conectado' : '🔴 Desconectado'));
+  const tr = document.getElementById('sonda-transiciones');
+  if(tr) tr.textContent = SONDA_TRANSICIONES.length ? ('Cambios de conexión en esta sesión:\n' + SONDA_TRANSICIONES.join('\n')) : 'Sin cambios de conexión registrados en esta sesión.';
+}
+function sondaInit(){
+  if(SONDA_INICIADA) return;
+  const panel = document.getElementById('sonda-panel'); if(!panel) return;
+  if(typeof esOwner !== 'function' || !esOwner()) return;
+  if(typeof FB_DB === 'undefined' || !FB_DB) return;
+  SONDA_INICIADA = true;
+  panel.classList.remove('hidden');
+  try{
+    FB_DB.ref('.info/connected').on('value', snap => {
+      const v = !!snap.val();
+      if(SONDA_CONECTADO !== v){
+        SONDA_CONECTADO = v;
+        SONDA_TRANSICIONES.push((v ? '🟢 Conectado' : '🔴 Desconectado') + ' a las ' + sondaHora());
+        if(SONDA_TRANSICIONES.length > 8) SONDA_TRANSICIONES = SONDA_TRANSICIONES.slice(-8);
+        sondaPintar();
+      }
+    });
+  }catch(e){}
+  /* Vigía pasivo: anota cuándo la primera ronda de la nube quedó
+     aplicada (NUBE_LISTA se enciende al cerrar esa ronda, en el mismo
+     momento en que corre postAplicarNube). */
+  setInterval(() => { if(!SONDA_NUBE_TS && typeof NUBE_LISTA !== 'undefined' && NUBE_LISTA){ SONDA_NUBE_TS = Date.now(); } sondaPintar(); }, 1000);
+  sondaPintar();
+}
+/* Arranque pasivo de la sonda: espera a que haya sesión de dueño y base
+   conectada; por sí solo no escribe nada. */
+const SONDA_BOOT = setInterval(() => { try{ sondaInit(); if(SONDA_INICIADA) clearInterval(SONDA_BOOT); }catch(e){} }, 1500);
+function sondaConTope(promesa, ms){
+  return Promise.race([
+    Promise.resolve(promesa).then(() => ({ ok: true }), e => ({ ok: false, error: (e && e.message) || String(e) })),
+    new Promise(res => setTimeout(() => res({ ok: false, timeout: true }), ms))
+  ]);
+}
+async function sondaProbarEscritura(){
+  if(SONDA_PROBANDO) return;
+  if(typeof esOwner !== 'function' || !esOwner()){ alert('La sonda es solo para el dueño.'); return; }
+  if(typeof FB_DB === 'undefined' || !FB_DB){ alert('Sin conexión con la nube en esta sesión.'); return; }
+  SONDA_PROBANDO = true;
+  const btn = document.getElementById('sonda-btn'); if(btn) btn.disabled = true;
+  const out = document.getElementById('sonda-resultados');
+  const lineas = [];
+  const pinta = extra => { if(out) out.textContent = lineas.join('\n') + (extra ? ('\n' + extra) : ''); };
+  const paso = async (nombre, fn) => {
+    pinta('⏳ ' + nombre + '…');
+    const t0 = Date.now();
+    const r = await sondaConTope(fn(), 30000);
+    const dt = Date.now() - t0;
+    lineas.push(r.ok ? ('✔ ' + nombre + ': ' + dt + ' ms') : (r.timeout ? ('⏱ ' + nombre + ': sin respuesta en 30 s') : ('✘ ' + nombre + ': ERROR — ' + r.error)));
+    pinta('');
+    return r.ok;
+  };
+  try{
+    lineas.push('🔎 Prueba de escritura — ' + sondaHora());
+    pinta('');
+    const ruta = NODO_DB + '/zzSondaEscritura';
+    await paso('1) Lectura pequeña (bandera «demo»)', () => FB_DB.ref(NODO_DB + '/demo').once('value'));
+    await paso('2) Escritura pequeña (~60 B)', () => FB_DB.ref(ruta).set({ ts: Date.now(), origen: 'sonda' }));
+    await paso('3) Borrado de la escritura pequeña', () => FB_DB.ref(ruta).remove());
+    await paso('4) Escritura mediana (~200 KB)', () => FB_DB.ref(ruta).set({ ts: Date.now(), origen: 'sonda', relleno: new Array(200 * 1024 + 1).join('x') }));
+    await paso('5) Borrado de la escritura mediana', () => FB_DB.ref(ruta).remove());
+    lineas.push('Fin de la prueba. Si la lectura responde pero las escrituras no, la conexión de la app está caída para escribir; si todo responde, el problema está en el tamaño o en la ruta de la escritura que falla.');
+    pinta('');
+  }catch(e){
+    lineas.push('✘ La sonda se detuvo: ' + ((e && e.message) || e));
+    pinta('');
+  }
+  SONDA_PROBANDO = false;
+  if(btn) btn.disabled = false;
 }
 /* ===== DRENAJE de solicitudes viejas a solicitudesAdj (2026-12-15) =====
    Las solicitudes antiguas traen sus archivos pesados DENTRO del registro
