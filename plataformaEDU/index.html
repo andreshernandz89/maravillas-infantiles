@@ -2553,9 +2553,8 @@ async function calConfirmarImport(){
   nuevos.forEach(ev => DB.calendario.push(ev));
   let docOk = false;
   try{
-    const docCal = await subirDocADrive({ nombre: CAL_IMPORT.nombre, tipo: CAL_IMPORT.tipo, b64: CAL_IMPORT.b64 }, ctxDrive(new Date().getFullYear(), ''));
-    const docCalSet = { nombre: docCal.nombre, tipo: docCal.tipo, ts: Date.now() };
-    if(docCal.drive){ docCalSet.drive = docCal.drive; docCalSet.driveUrl = docCal.driveUrl; } else { docCalSet.b64 = docCal.b64; }
+    const docCal = await prepararDocB64({ nombre: CAL_IMPORT.nombre, tipo: CAL_IMPORT.tipo, b64: CAL_IMPORT.b64 });
+    const docCalSet = { nombre: docCal.nombre, tipo: docCal.tipo, ts: Date.now(), b64: docCal.b64 };
     await FB_DB.ref('consulta2027/docCalendario').set(docCalSet);
     docOk = true; CAL_DOC_CARGADO = false;
   }catch(eDoc){}
@@ -2613,13 +2612,13 @@ function anioEscolarActual(){
   const a = Number((typeof anioDe === 'function') ? anioDe(DB) : ((DB.instituto || {}).anio || 0));
   return a || new Date().getFullYear();
 }
-/* Compresión de fotos antes de subir a Drive (2026-12-14): las imágenes raster
+/* Compresión de fotos antes de guardar (2026-12-14): las imágenes raster
    (JPG/PNG/WebP) se reducen a máximo 1600 px en su lado mayor y se re-codifican
    como JPEG con calidad 0.82. Si el resultado no es más liviano que el original,
    se sube el original. Los PDF y demás archivos NO se tocan. El nombre del
    documento se conserva; solo cambia el tipo (MIME) cuando el formato pasa a
    JPEG. Devuelve {b64, tipo} comprimido, o null si no aplica o no conviene. */
-async function comprimirFotoParaDrive(d){
+async function comprimirFotoB64(d){
   try{
     if(!d || !d.b64 || typeof document === 'undefined' || typeof Image === 'undefined') return null;
     let b64 = String(d.b64);
@@ -2647,13 +2646,26 @@ async function comprimirFotoParaDrive(d){
     return { b64: b64s, tipo: 'image/jpeg' };
   }catch(e){ return null; }
 }
+/* Guardado de documentos (2026-12-15, decisión de Andres): los documentos NUEVOS
+   se guardan como b64 en Firebase, como antes de la etapa de Drive. Antes de
+   guardar, las fotos se comprimen con comprimirFotoB64 para que el b64 sea
+   liviano; los PDF no se tocan. Los documentos que ya están en Drive (los 181
+   migrados) se quedan allá: los visores siguen leyendo ambos formatos. */
+async function prepararDocB64(d){
+  if(!d || !d.b64) return d;
+  const comp = await comprimirFotoB64(d);
+  if(!comp) return d;
+  const o = Object.assign({}, d, comp);
+  o.tam = Math.round(comp.b64.length * 3 / 4);
+  return o;
+}
 async function subirDocADrive(d, ctx){
   if(!d || !d.b64) return d;
   /* Toda subida a Drive pasa por aquí (ficha, matrícula, solicitudes, migración):
      las fotos viajan ya comprimidas. Si Drive falla, el llamador conserva el
      documento original intacto. */
   let ds = d;
-  const comp = await comprimirFotoParaDrive(d);
+  const comp = await comprimirFotoB64(d);
   if(comp){ ds = Object.assign({}, d, comp); delete ds.tam; }
   try{
     const cuerpo = { clave: PUENTE_DRIVE_CLAVE, nombre: ds.nombre, tipo: ds.tipo, b64: ds.b64 };
@@ -2686,6 +2698,18 @@ async function moverDocADrive(fileId, ctx){
   return null;
 }
 
+/* Visor de documentos con LECTURA DUAL (restaurado 2026-12-15: la definición se
+   había perdido en una edición del 2026-12-14 y los botones «Ver» quedaban sin
+   función): si el documento vive en Drive abre su enlace; si vive como b64 en
+   Firebase, lo abre con abrirB64. Así los 181 documentos migrados a Drive siguen
+   abriendo igual que los nuevos en b64. */
+function abrirDocPlataforma(doc){
+  if(!doc) return;
+  if(doc.driveUrl){ window.open(doc.driveUrl, '_blank'); return; }
+  if(doc.drive){ window.open('https://drive.google.com/uc?id=' + doc.drive, '_blank'); return; }
+  if(doc.b64) abrirB64(doc.nombre || 'documento', doc.tipo || '', doc.b64);
+  else alert('No se encontró el archivo.');
+}
 function copiaDocNube(a, extra){
   const o = Object.assign({}, extra || {});
   o.nombre = a.nombre || 'documento'; o.tipo = a.tipo || '';
@@ -2735,6 +2759,9 @@ function hayDocsPorOrganizar(){
   return false;
 }
 async function migrarDocumentosADrive(){
+  return; /* DESACTIVADA (2026-12-15, decisión de Andres): la migración a Drive y la
+     reorganización por carpetas quedan sin efecto. No se borra ni se mueve nada:
+     lo ya migrado se queda en Drive y los visores leen ambos formatos. */
   if(MIGRA_DRIVE_CORRIENDO || !FB_DB) return;
   if(typeof esOwner !== 'function' || !esOwner()) return;
   if((typeof MODO_ARCHIVO !== 'undefined' && MODO_ARCHIVO) || (typeof SIMULANDO !== 'undefined' && SIMULANDO)) return;
@@ -2884,8 +2911,10 @@ async function migrarDocumentosADrive(){
   else migraDriveInfo('☁ Drive: ' + MIGRA_DRIVE_TOTAL + ' documento(s) migrados y ' + REORG_DRIVE_TOTAL + ' organizados en carpetas; quedan ' + pendientes + ' por migrar y ' + porMover + ' por organizar (sigue solo por tandas).');
 }
 function programarMigracionDrive(){
+  /* DESACTIVADA (2026-12-15, decisión de Andres): ya no se programa ninguna
+     pasada de migración ni de reorganización a Drive. */
   if(MIGRA_PROG) return; MIGRA_PROG = true;
-  setTimeout(() => { migrarDocumentosADrive(); setInterval(migrarDocumentosADrive, 180000); }, 15000);
+  migraDriveInfo('☁ Documentos: los nuevos se guardan en la plataforma (Firebase). Los que ya están en el Drive del colegio se quedan allá y siguen abriendo igual.');
 }
 
 async function calInfoDocumento(){
@@ -3452,73 +3481,54 @@ async function matriGuardarDocsPadres(mid, solId){
   window.__matriGuardando = true;
   const yo = (perfilActual() || {}).nombre || '';
   const ahora = Date.now();
-  /* Aviso de progreso (2026-12-14): se quita SIEMPRE al terminar (éxito o error) y un
-     vigilante solo cambia el texto si la nube tarda; nunca da la operación por
-     terminada por su cuenta. */
+  /* Aviso de progreso: se quita SIEMPRE al terminar (éxito o error) y un vigilante
+     solo cambia el texto si la nube tarda; nunca da la operación por terminada
+     por su cuenta. */
   const prog = document.createElement('div');
   prog.style.cssText = 'position:fixed;left:50%;bottom:22px;transform:translateX(-50%);z-index:9999;background:#1c2b4a;color:#fff;padding:12px 18px;border-radius:10px;box-shadow:0 6px 24px rgba(0,0,0,.35);font-size:14px;max-width:92vw;text-align:center';
   prog.textContent = '⏳ Guardando los documentos en la matrícula… no cierres esta ventana.';
   document.body.appendChild(prog);
   const ponProgreso = t => { try{ prog.textContent = t; }catch(e){} };
   const quitaProgreso = () => { try{ prog.remove(); }catch(e){} window.__matriGuardando = false; };
-  /* Las escrituras se esperan con su promesa REAL (el acuse del servidor) y si la
-     promesa rechaza se reporta el error real. La versión anterior las «abandonaba»
-     con Promise.race a los 20-30 s y luego «verificaba» con .once('value'), que en
-     el SDK web lee la caché optimista del propio equipo: ahí la escritura ya se ve
-     aunque el servidor nunca la haya recibido, así que la verificación pasaba en
-     falso y al recargar todo volvía a estar pendiente (la cola de escrituras del
-     SDK web vive en memoria y muere con la pestaña). Tampoco se reescriben ya los
-     arreglos completos de documentos/docsEnvios: se agrega SOLO lo nuevo, por su
-     índice, para que ninguna otra pasada (p. ej. la migración a Drive) pueda
-     revertir el arreglo entero con una copia vieja. */
   const conVigilante = (p, txt) => { let n = 0; const iv = setInterval(() => { n++; ponProgreso(txt + ' (la nube está tardando: ' + (n * 15) + ' s…)'); }, 15000); return Promise.resolve(p).then(v => { clearInterval(iv); return v; }, e => { clearInterval(iv); throw e; }); };
   try{
-    /* Sin duplicados: el mismo archivo (nombre + tamaño) no se sube ni se guarda dos
-       veces, ni dentro de este envío ni si ya estaba en la matrícula; así, reintentar
+    /* Los adjuntos que aún viven como b64 se comprimen ANTES de guardar (fotos a
+       máx. 1600 px, JPEG 0.82, solo si quedan más livianas; PDF intactos) para
+       que la escritura sea liviana. Los que ya están en Drive (etapa anterior)
+       se conservan como enlace: copiaDocNube guarda ambos formatos. */
+    let crudos = Array.isArray(s.adjuntos) ? s.adjuntos.filter(a => !!a) : [];
+    if(typeof comprimirFotoB64 === 'function' && crudos.some(a => a.b64 && !a.drive)){
+      ponProgreso('⏳ Preparando los archivos…');
+      const prep = [];
+      for(const a of crudos){
+        if(a && a.b64 && !a.drive){
+          const comp = await comprimirFotoB64(a);
+          if(comp){ const o = Object.assign({}, a, comp); o.tam = Math.round(comp.b64.length * 3 / 4); prep.push(o); continue; }
+        }
+        prep.push(a);
+      }
+      crudos = prep;
+    }
+    /* Sin duplicados: el mismo archivo (nombre + tamaño) no se guarda dos veces,
+       ni dentro de este envío ni si ya estaba en la matrícula; así, reintentar
        después de un fallo no duplica documentos. */
     const claveDoc = a => ((a && a.nombre) || '') + '|' + (((a && a.tam) || (a && a.b64 ? a.b64.length : 0)));
     const yaEnMatricula = {};
     (m.documentos || []).forEach(d => { yaEnMatricula[claveDoc(d)] = true; });
     const vistosEnvio = {};
-    let adjuntos = [];
-    for(const a of (s.adjuntos || [])){
-      if(!a) continue;
+    const adjuntos = [];
+    for(const a of crudos){
       const cd = claveDoc(a);
       if(vistosEnvio[cd] || yaEnMatricula[cd]) continue;
       vistosEnvio[cd] = true;
       adjuntos.push(a);
     }
-    if(typeof subirDocADrive === 'function'){
-      /* Solo CEMI (donde existe el puente): los adjuntos que aún vivan como b64 se
-         suben primero a Drive y la matrícula guarda enlaces livianos. */
-      const ctxM = (typeof ctxDrive === 'function') ? ctxDrive(2027, (typeof nombreMatriculaDe === 'function' ? nombreMatriculaDe(m) : '')) : null;
-      const subidos = [];
-      const totalSubir = adjuntos.filter(a => a && a.b64 && !a.drive).length;
-      let vanSubir = 0;
-      for(const a of adjuntos){
-        if(a && a.b64 && !a.drive){ vanSubir++; ponProgreso('⏳ Subiendo a Drive el archivo ' + vanSubir + ' de ' + totalSubir + '…'); subidos.push(await subirDocADrive(a, ctxM)); }
-        else subidos.push(a);
-      }
-      adjuntos = subidos;
-      /* Si Drive no confirmó algún archivo, NO se escribe su b64 en la matrícula
-         (ese payload pesado era el que hacía estallar la escritura) ni se marca el
-         envío: queda PENDIENTE, se avisa con la causa y el archivo original sigue
-         en el envío del acudiente, así que no se pierde nada. */
-      const sinDrive = adjuntos.filter(a => a && a.b64 && !a.drive);
-      if(sinDrive.length){
-        quitaProgreso();
-        alert('No se guardó nada: ' + sinDrive.length + ' archivo(s) (' + sinDrive.map(a => a.nombre || 'archivo').join(', ') + ') no se pudieron subir a Drive y quedaron sin confirmar.\n\nEl envío sigue PENDIENTE y el archivo original sigue guardado en el envío del acudiente: revisa la conexión e inténtalo de nuevo.');
-        renderMatriculas();
-        return;
-      }
-    }
-    /* Lo nuevo se arma en variables locales: el estado en pantalla SOLO se toca
-       cuando el servidor confirma la escritura. */
     const docsBase = Array.isArray(m.documentos) ? m.documentos.length : Object.keys(m.documentos || {}).length;
     const nuevosDocs = adjuntos.slice(0, Math.max(0, DOC_MAX_N - docsBase)).map(a => copiaDocNube(a, { id: 'doc' + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36), categoria: s.categoria || 'Otro', fecha: hoyISO(), por: 'Acudiente', origen: 'Padres' }));
-    /* Duplicados: el acudiente a veces envía los mismos documentos varias veces. Quedan
-       atendidos TODOS los envíos PENDIENTES del mismo estudiante y la misma categoría,
-       no solo el que se abrió: si no, los demás «reviven» como pendientes al recargar. */
+    /* Duplicados: el acudiente a veces envía los mismos documentos varias veces.
+       Quedan atendidos TODOS los envíos PENDIENTES del mismo estudiante y la
+       misma categoría, no solo el que se abrió: si no, los demás «reviven» como
+       pendientes al recargar. */
     const docN = normDocMatricula((m.estudiante || {}).docNumero || '');
     const catS = s.categoria || 'Documentos';
     const duplicados = Object.keys(CERTSOL || {}).map(id => Object.assign({ id: id }, CERTSOL[id]))
@@ -3530,31 +3540,30 @@ async function matriGuardarDocsPadres(mid, solId){
     const anota = (tsEnvio, catEnvio, archivosEnvio) => { const t = tsEnvio || ahora; if(tsYa[t]) return; tsYa[t] = true; nuevasEntradas.push({ ts: t, estado: 'ATENDIDA', tsResolucion: ahora, categoria: catEnvio || 'Documentos', archivos: archivosEnvio || [] }); };
     anota(s.ts, catS, adjuntos.map(a => a.nombre || 'archivo'));
     duplicados.forEach(x => anota(x.ts, x.categoria || 'Documentos', (x.adjuntos || []).map(a => a.nombre || 'archivo')));
-    /* UNA actualización multipath con SOLO lo nuevo (documentos/{índice} y
-       docsEnvios/{índice}), esperada con su acuse real. */
+    /* UNA SOLA actualización multipath desde la raíz (2026-12-15): los documentos
+       y los docsEnvios de la matrícula MÁS el estado ATENDIDA de la solicitud
+       abierta y de TODOS sus duplicados, en la misma escritura, esperada con su
+       acuse real. Si el servidor rechaza, NO se da nada por guardado y se
+       muestra la causa; si confirma, recién ahí se refleja en el estado local.
+       (La versión anterior hacía escrituras secuenciales —la de la matrícula y
+       luego una por cada solicitud— y la primera se quedaba esperando el acuse
+       más de 330 s sin persistir, probado en vivo dos veces.) */
     const cambios = {};
-    nuevosDocs.forEach((d, i) => { cambios['documentos/' + (docsBase + i)] = d; });
-    nuevasEntradas.forEach((e2, i) => { cambios['docsEnvios/' + (envBase + i)] = e2; });
+    nuevosDocs.forEach((d, i) => { cambios['matriculas2027/' + mid + '/documentos/' + (docsBase + i)] = d; });
+    nuevasEntradas.forEach((e2, i) => { cambios['matriculas2027/' + mid + '/docsEnvios/' + (envBase + i)] = e2; });
+    const idsMarcar = [solId].concat(duplicados.map(x => x.id));
+    idsMarcar.forEach(idSol => { cambios['solicitudesCert/' + idSol + '/estado'] = 'ATENDIDA'; cambios['solicitudesCert/' + idSol + '/por'] = yo; cambios['solicitudesCert/' + idSol + '/tsResolucion'] = ahora; });
     if(Object.keys(cambios).length){
       ponProgreso('⏳ Guardando en la matrícula…');
-      try{ await conVigilante(FB_DB.ref('matriculas2027/' + mid).update(cambios), '⏳ Guardando en la matrícula…'); }
-      catch(err){ quitaProgreso(); alert('No se pudieron guardar los documentos en la matrícula: ' + ((err && err.message) || err) + '\n\nEl envío sigue pendiente; revisa tu conexión e inténtalo de nuevo (los documentos no se duplican).'); renderMatriculas(); return; }
+      try{ await conVigilante(FB_DB.ref().update(cambios), '⏳ Guardando en la matrícula…'); }
+      catch(err){ quitaProgreso(); alert('No se guardaron los documentos: ' + ((err && err.message) || err) + '\n\nEl envío sigue PENDIENTE y no se marcó nada; revisa tu conexión e inténtalo de nuevo (los documentos no se duplican).'); renderMatriculas(); return; }
       /* Confirmado por el servidor: ahora sí se refleja en el estado local. */
       if(!Array.isArray(m.documentos)) m.documentos = [];
       nuevosDocs.forEach(d => m.documentos.push(d));
       if(!Array.isArray(m.docsEnvios)) m.docsEnvios = [];
       nuevasEntradas.forEach(e2 => { m.docsEnvios = m.docsEnvios.filter(x => (x.ts || 0) !== e2.ts); m.docsEnvios.push(e2); });
+      idsMarcar.forEach(idSol => { if(CERTSOL[idSol]){ CERTSOL[idSol].estado = 'ATENDIDA'; CERTSOL[idSol].por = yo; CERTSOL[idSol].tsResolucion = ahora; } });
     }
-    /* Marcar el envío abierto y sus duplicados: actualización mínima por clave
-       (estado/por/tsResolucion), esperada con su acuse real; los fallos se
-       reportan con su causa, jamás en silencio. */
-    const idsMarcar = [solId].concat(duplicados.map(x => x.id));
-    const fallos = [];
-    for(const idSol of idsMarcar){
-      try{ await conVigilante(FB_DB.ref('solicitudesCert/' + idSol).update({ estado: 'ATENDIDA', por: yo, tsResolucion: ahora }), '⏳ Marcando el envío como atendido…'); if(CERTSOL[idSol]){ CERTSOL[idSol].estado = 'ATENDIDA'; CERTSOL[idSol].tsResolucion = ahora; } }
-      catch(err){ fallos.push(idSol + ' (' + ((err && err.message) || err) + ')'); }
-    }
-    if(fallos.length){ quitaProgreso(); alert('Los documentos SÍ quedaron guardados en la matrícula, pero estos envíos NO se pudieron marcar como atendidos: ' + fallos.join(', ') + '.\n\nAl recargar pueden volver a aparecer como pendientes: dale de nuevo «Guardar en la matrícula» (los documentos no se duplican).'); renderMatriculas(); return; }
     sincronizarProceso2027();
     quitaProgreso();
     renderMatriculas();
@@ -4539,7 +4548,7 @@ async function fichaSubirASlot(idx, input){
     try{
       const d = await leerDocumentoB64(f);
       if(d && d.cancelado){ errores.push(f.name + ' (cancelado)'); continue; }
-      const dd = await subirDocADrive(d, ctxDrive(anioEscolarActual(), e.nombre));
+      const dd = await prepararDocB64(d);
       e.documentos.push(copiaDocNube(dd, { id: 'doc' + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36), categoria: slot, fecha: hoyISO(), por: yo, origen: 'Plataforma' }));
       okN++;
     }catch(err){ errores.push(f.name + ' (no se pudo leer)'); }
@@ -4763,7 +4772,7 @@ async function fichaSubirDocumentos(){
     try{
       const d = await leerDocumentoB64(f);
       if(d && d.cancelado){ errores.push(f.name + ' (cancelado)'); continue; }
-      const dd = await subirDocADrive(d, ctxDrive(anioEscolarActual(), e.nombre));
+      const dd = await prepararDocB64(d);
       e.documentos.push(copiaDocNube(dd, { id: 'doc' + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36), categoria: cat, fecha: hoyISO(), por: yo, origen: 'Plataforma' }));
       okN++;
     }catch(err){ errores.push(f.name + ' (no se pudo leer)'); }
@@ -6692,7 +6701,7 @@ async function docsmodSubirVentana(input){
     try{
       const d = await leerDocumentoB64(f);
       if(d && d.cancelado){ errores.push(f.name + ' (cancelado)'); continue; }
-      const dd = await subirDocADrive(d, ctxDrive(anioEscolarActual(), e.nombre));
+      const dd = await prepararDocB64(d);
       e.documentos.push(copiaDocNube(dd, { id: 'doc' + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36), categoria: slot, fecha: hoyISO(), por: yo, origen: 'Plataforma' }));
       okN++;
     }catch(err){ errores.push(f.name + ' (no se pudo leer)'); }

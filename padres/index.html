@@ -755,9 +755,10 @@ function pagoHistorial(){
   });
   return hh;
 }
-/* ===== Puente a Google Drive: los archivos NUEVOS se guardan en el Drive del colegio =====
-   Firebase solo guarda el enlace. Si la subida a Drive falla, el archivo viaja como antes
-   dentro del envío: nunca se pierde un envío por culpa del puente. */
+/* ===== Guardado de archivos (2026-12-15, decisión de Andres): SIN Drive =====
+   Los archivos nuevos (documentos y comprobantes) se guardan como b64 dentro del
+   envío en Firebase, como antes. El puente a Drive quedó sin uso; los archivos que
+   ya están en Drive se quedan allá y los visores leen ambos formatos. */
 const PUENTE_DRIVE_URL = 'https://script.google.com/macros/s/AKfycbzx97nTVPPJeYrrvBqA5NnyMzDEpBbzwF8AC700clizDLXNo1TA8iyxMHDSjQkju_HK/exec';
 const PUENTE_DRIVE_CLAVE = 'CEMI-DRIVE-2026';
 /* fetch con tiempo máximo (2026-12-14): si el puente de Drive se cuelga, la subida
@@ -770,13 +771,13 @@ async function fetchPadresConTimeout(url, opts, ms){
   try{ return await fetch(url, o); }
   finally{ if(tmr) clearTimeout(tmr); }
 }
-/* Compresión de fotos antes de subir a Drive (2026-12-14): las imágenes raster
+/* Compresión de fotos antes de guardar (2026-12-14): las imágenes raster
    (JPG/PNG/WebP) se reducen a máximo 1600 px en su lado mayor y se re-codifican
    como JPEG con calidad 0.82. Si el resultado no es más liviano que el original,
    se sube el original. Los PDF y demás archivos NO se tocan. El nombre del
    documento se conserva; solo cambia el tipo (MIME) cuando el formato pasa a
    JPEG. Devuelve {b64, tipo} comprimido, o null si no aplica o no conviene. */
-async function comprimirFotoParaDrive(d){
+async function comprimirFotoB64(d){
   try{
     if(!d || !d.b64 || typeof document === 'undefined' || typeof Image === 'undefined') return null;
     let b64 = String(d.b64);
@@ -804,30 +805,17 @@ async function comprimirFotoParaDrive(d){
     return { b64: b64s, tipo: 'image/jpeg' };
   }catch(e){ return null; }
 }
-async function subirArchivoADrive(d, ctx){
+/* Red de seguridad de compresión: los lectores de documentos y comprobantes ya
+   reducen las fotos al leerlas; si alguna imagen llega sin comprimir, sale
+   comprimida desde aquí (máx. 1600 px, JPEG 0.82, solo si queda más liviana).
+   Los PDF no se tocan. El archivo viaja como b64 dentro del envío en Firebase. */
+async function prepararArchivoB64(d){
   if(!d || !d.b64) return d;
-  /* Red de seguridad de compresión: los lectores de documentos y comprobantes ya
-     reducen las fotos al leerlas; si alguna imagen llega sin comprimir, sale
-     comprimida desde aquí (máx. 1600 px, JPEG 0.82, solo si queda más liviana). */
-  let ds = d;
-  const comp = await comprimirFotoParaDrive(d);
-  if(comp) ds = Object.assign({}, d, comp);
-  try{
-    const cuerpo = { clave: PUENTE_DRIVE_CLAVE, nombre: ds.nombre || 'documento', tipo: ds.tipo || '', b64: ds.b64 };
-    if(ctx && ctx.anio) cuerpo.anio = ctx.anio;
-    if(ctx && ctx.carpeta) cuerpo.carpeta = ctx.carpeta;
-    const r = await fetchPadresConTimeout(PUENTE_DRIVE_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify(cuerpo) }, 45000);
-    const j = await r.json();
-    if(j && j.ok && j.id){ const o = { nombre: ds.nombre || 'documento', tipo: ds.tipo || '', drive: j.id, driveUrl: j.url || ('https://drive.google.com/uc?id=' + j.id), tam: Math.round(String(ds.b64).length * 3 / 4) }; if(j.ruta) o.driveRuta = j.ruta; return o; }
-  }catch(e){}
-  return d;
-}
-/* Contexto Drive del estudiante consultado: año en curso y su nombre completo (en mayúscula),
-   para que el archivo quede en la carpeta {año}/{estudiante} del Drive del colegio. */
-function ctxDrivePadres(){
-  const c = { anio: new Date().getFullYear() };
-  try{ const d = DATOS_ACTUAL; if(d){ const n = (((d.apellidos || '') + ' ' + (d.nombres || '')).trim()).toUpperCase(); if(n) c.carpeta = n; } }catch(e){}
-  return c;
+  const comp = await comprimirFotoB64(d);
+  if(!comp) return d;
+  const o = Object.assign({}, d, comp);
+  o.tam = Math.round(comp.b64.length * 3 / 4);
+  return o;
 }
 async function enviarPagoPension(){
   const msg = $('pago-msg'); if(!msg) return;
@@ -839,7 +827,7 @@ async function enviarPagoPension(){
   if(f.size > 6 * 1024 * 1024){ pon('El archivo pesa más de 6 MB. Toma una foto más liviana.'); return; }
   msg.innerHTML = '<p class="nota">Enviando tu comprobante…</p>';
   try{
-    const comp = await subirArchivoADrive(await leerComprobante(f), ctxDrivePadres());
+    const comp = await prepararArchivoB64(await leerComprobante(f));
     const d = DATOS_ACTUAL;
     const sol = { ts: Date.now(), estado: 'PENDIENTE', tipoSolicitud: 'PAGO_PENSION', clave: CLAVE_ACTUAL, estudiante: (((d.apellidos || '') + ' ' + (d.nombres || '')).trim()), grado: d.gradoActual || '', docTipo: d.docTipo || '', docNumero: d.docNumero || '', genero: d.genero || '', tipo: 'PAGO_PENSION', valor: (function(){ const sel = $('pago-concepto'); return sel ? Number(sel.value || 0) : ((d.pagos && d.pagos.deuda) || 0); })(), meses: (function(){ const sel = $('pago-concepto'); return sel && sel.options[sel.selectedIndex] ? (sel.options[sel.selectedIndex].getAttribute('data-m') || '') : ((d.pagos && d.pagos.pendientes) || []).join(', '); })(), comprobante: comp };
     const r = await fetch(RTDB + '/solicitudesCert.json', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(sol) });
@@ -1141,7 +1129,7 @@ async function enviarDocumentosLista(files, categoria){
   msg.innerHTML = '<p class="nota">Enviando tus documentos…</p>';
   try{
     const adjuntos = [];
-    for(const f of files){ const d = await leerDocumentoPadre(f); if(d) adjuntos.push(await subirArchivoADrive(d, ctxDrivePadres())); }
+    for(const f of files){ const d = await leerDocumentoPadre(f); if(d) adjuntos.push(await prepararArchivoB64(d)); }
     if(!adjuntos.length){ pon('No se envió ningún documento.'); return; }
     const sol = { ts: Date.now(), estado: 'PENDIENTE', tipoSolicitud: 'DOCUMENTO', clave: CLAVE_ACTUAL, estudiante: (((d.apellidos || '') + ' ' + (d.nombres || '')).trim()), grado: d.gradoActual || '', docTipo: d.docTipo || '', docNumero: d.docNumero || '', genero: d.genero || '', tipo: 'DOCUMENTO', valor: 0, categoria: categoria || 'Otro', adjuntos: adjuntos };
     const r = await fetch(RTDB + '/solicitudesCert.json', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(sol) });
@@ -1220,7 +1208,7 @@ async function enviarDocumentosAspLista(files, categoria){
   if(msg) msg.innerHTML = '<p class="nota">Enviando tu documento…</p>';
   try{
     const adjuntos = [];
-    for(const f of files){ const d = await leerDocumentoPadre(f); if(d) adjuntos.push(await subirArchivoADrive(d, { anio: 2027, carpeta: String(p.nombre || '').toUpperCase() })); }
+    for(const f of files){ const d = await leerDocumentoPadre(f); if(d) adjuntos.push(await prepararArchivoB64(d)); }
     if(!adjuntos.length){ pon('No se envió ningún documento.'); return; }
     const sol = { ts: Date.now(), estado: 'PENDIENTE', tipoSolicitud: 'DOCUMENTO', clave: CLAVE_ACTUAL, estudiante: p.nombre || '', grado: p.grado || '', docTipo: '', docNumero: DOC_CONSULTADO, genero: '', tipo: 'DOCUMENTO', valor: 0, categoria: categoria || 'Otro', adjuntos: adjuntos };
     const r = await fetch(RTDB + '/solicitudesCert.json', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(sol) });
@@ -1566,7 +1554,7 @@ async function enviarSolicitudCert(){
   if(f.size > 6 * 1024 * 1024){ pon('El archivo pesa más de 6 MB. Toma una foto más liviana.'); return; }
   msg.innerHTML = '<p class="nota">Enviando tu solicitud…</p>';
   try{
-    const comp = await subirArchivoADrive(await leerComprobante(f), ctxDrivePadres());
+    const comp = await prepararArchivoB64(await leerComprobante(f));
     const d = DATOS_ACTUAL;
     const proxCert = (tipo === 'matricula' && d.proxAnio) ? d.proxAnio : null;
     const sol = { ts: Date.now(), estado: 'PENDIENTE', clave: CLAVE_ACTUAL, estudiante: (((d.apellidos || '') + ' ' + (d.nombres || '')).trim()), grado: proxCert ? (proxCert.grado || d.gradoActual || '') : (d.gradoActual || ''), anioDestino: proxCert ? String(proxCert.anio || '') : '', docTipo: d.docTipo || '', docNumero: d.docNumero || '', genero: d.genero || '', tipo: tipo, valor: d.precioCert || 12000, comprobante: comp };
