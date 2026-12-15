@@ -817,6 +817,44 @@ async function prepararArchivoB64(d){
   o.tam = Math.round(comp.b64.length * 3 / 4);
   return o;
 }
+/* ===== Envío de solicitudes con los archivos APARTE (2026-12-15) =====
+   Los archivos pesados (adjuntos y comprobante) ya NO viajan dentro de la
+   solicitud: primero se guardan en el nodo hermano solicitudesAdj (el POST
+   devuelve el id) y la solicitud se crea con ESE MISMO id en solicitudesCert
+   llevando solo los metadatos de los archivos (nombre, tipo y tamaño) y la
+   bandera tieneAdjuntos. Así la plataforma del colegio lista las solicitudes
+   sin descargar megabytes y trae los archivos de UNA solicitud solo cuando
+   la abre o la acepta. Las firmas (copiaCorreoPendiente) NO se tocan: siguen
+   viajando completas dentro de su solicitud, como siempre.
+   Si el nodo de adjuntos no acepta la escritura, se cae al envío de siempre
+   con los archivos dentro de la solicitud: ningún envío se pierde. */
+async function publicarSolicitud(sol){
+  const pesados = {};
+  let hay = false;
+  if(!sol.copiaCorreoPendiente){
+    if(Array.isArray(sol.adjuntos) && sol.adjuntos.some(a => a && a.b64)){ pesados.adjuntos = sol.adjuntos; hay = true; }
+    if(sol.comprobante && sol.comprobante.b64){ pesados.comprobante = sol.comprobante; hay = true; }
+  }
+  if(!hay){
+    return await fetch(RTDB + '/solicitudesCert.json', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(sol) });
+  }
+  const meta = a => a ? { nombre: a.nombre || '', tipo: a.tipo || '', tam: (typeof a.tam === 'number' ? a.tam : Math.round(String(a.b64 || '').length * 3 / 4)) } : a;
+  const liviana = Object.assign({}, sol, { tieneAdjuntos: true });
+  if(pesados.adjuntos) liviana.adjuntos = sol.adjuntos.map(meta);
+  if(pesados.comprobante) liviana.comprobante = meta(sol.comprobante);
+  let idAdj = '';
+  try{
+    const rA = await fetch(RTDB + '/solicitudesAdj.json', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(pesados) });
+    if(rA.ok){ try{ idAdj = (await rA.json()).name || ''; }catch(e){} }
+  }catch(e){}
+  if(!idAdj){
+    /* El nodo aparte no aceptó los archivos: envío completo, como antes. */
+    return await fetch(RTDB + '/solicitudesCert.json', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(sol) });
+  }
+  const rS = await fetch(RTDB + '/solicitudesCert/' + idAdj + '.json', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(liviana) });
+  const resp = { ok: rS.ok, status: rS.status, clone(){ return resp; }, json: async () => ({ name: idAdj }) };
+  return resp;
+}
 async function enviarPagoPension(){
   const msg = $('pago-msg'); if(!msg) return;
   const pon = t => { msg.innerHTML = '<div class="error">' + t + '</div>'; };
@@ -830,8 +868,7 @@ async function enviarPagoPension(){
     const comp = await prepararArchivoB64(await leerComprobante(f));
     const d = DATOS_ACTUAL;
     const sol = { ts: Date.now(), estado: 'PENDIENTE', tipoSolicitud: 'PAGO_PENSION', clave: CLAVE_ACTUAL, estudiante: (((d.apellidos || '') + ' ' + (d.nombres || '')).trim()), grado: d.gradoActual || '', docTipo: d.docTipo || '', docNumero: d.docNumero || '', genero: d.genero || '', tipo: 'PAGO_PENSION', valor: (function(){ const sel = $('pago-concepto'); return sel ? Number(sel.value || 0) : ((d.pagos && d.pagos.deuda) || 0); })(), meses: (function(){ const sel = $('pago-concepto'); return sel && sel.options[sel.selectedIndex] ? (sel.options[sel.selectedIndex].getAttribute('data-m') || '') : ((d.pagos && d.pagos.pendientes) || []).join(', '); })(), comprobante: comp };
-    const r = await fetch(RTDB + '/solicitudesCert.json', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(sol) });
-    if(!r.ok) throw new Error('HTTP ' + r.status);
+    const r = await publicarSolicitud(sol);
     let idSol = ''; try{ idSol = (await r.clone().json()).name || ''; }catch(e){}
     let arr = []; try{ arr = JSON.parse(localStorage.getItem('pagosol_' + CLAVE_ACTUAL) || '[]'); }catch(e){}
     arr.push({ valor: sol.valor, ts: sol.ts });
@@ -1132,8 +1169,7 @@ async function enviarDocumentosLista(files, categoria){
     for(const f of files){ const d = await leerDocumentoPadre(f); if(d) adjuntos.push(await prepararArchivoB64(d)); }
     if(!adjuntos.length){ pon('No se envió ningún documento.'); return; }
     const sol = { ts: Date.now(), estado: 'PENDIENTE', tipoSolicitud: 'DOCUMENTO', clave: CLAVE_ACTUAL, estudiante: (((d.apellidos || '') + ' ' + (d.nombres || '')).trim()), grado: d.gradoActual || '', docTipo: d.docTipo || '', docNumero: d.docNumero || '', genero: d.genero || '', tipo: 'DOCUMENTO', valor: 0, categoria: categoria || 'Otro', adjuntos: adjuntos };
-    const r = await fetch(RTDB + '/solicitudesCert.json', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(sol) });
-    if(!r.ok) throw new Error('HTTP ' + r.status);
+    const r = await publicarSolicitud(sol);
     avisoPersonalDoc(r, sol.estudiante, adjuntos.length);
     if(!Array.isArray(d.enviosDocs)) d.enviosDocs = [];
     d.enviosDocs.push({ ts: sol.ts, estado: 'PENDIENTE', categoria: categoria || 'Otro', archivos: adjuntos.map(a => a.nombre || 'documento') });
@@ -1211,8 +1247,7 @@ async function enviarDocumentosAspLista(files, categoria){
     for(const f of files){ const d = await leerDocumentoPadre(f); if(d) adjuntos.push(await prepararArchivoB64(d)); }
     if(!adjuntos.length){ pon('No se envió ningún documento.'); return; }
     const sol = { ts: Date.now(), estado: 'PENDIENTE', tipoSolicitud: 'DOCUMENTO', clave: CLAVE_ACTUAL, estudiante: p.nombre || '', grado: p.grado || '', docTipo: '', docNumero: DOC_CONSULTADO, genero: '', tipo: 'DOCUMENTO', valor: 0, categoria: categoria || 'Otro', adjuntos: adjuntos };
-    const r = await fetch(RTDB + '/solicitudesCert.json', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(sol) });
-    if(!r.ok) throw new Error('HTTP ' + r.status);
+    const r = await publicarSolicitud(sol);
     avisoPersonalDoc(r, sol.estudiante, adjuntos.length);
     if(!Array.isArray(p.enviosDocs)) p.enviosDocs = [];
     p.enviosDocs.push({ ts: sol.ts, estado: 'PENDIENTE', categoria: categoria || 'Otro', archivos: adjuntos.map(a => a.nombre || 'documento') });
@@ -1558,8 +1593,7 @@ async function enviarSolicitudCert(){
     const d = DATOS_ACTUAL;
     const proxCert = (tipo === 'matricula' && d.proxAnio) ? d.proxAnio : null;
     const sol = { ts: Date.now(), estado: 'PENDIENTE', clave: CLAVE_ACTUAL, estudiante: (((d.apellidos || '') + ' ' + (d.nombres || '')).trim()), grado: proxCert ? (proxCert.grado || d.gradoActual || '') : (d.gradoActual || ''), anioDestino: proxCert ? String(proxCert.anio || '') : '', docTipo: d.docTipo || '', docNumero: d.docNumero || '', genero: d.genero || '', tipo: tipo, valor: d.precioCert || 12000, comprobante: comp };
-    const r = await fetch(RTDB + '/solicitudesCert.json', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(sol) });
-    if(!r.ok) throw new Error('HTTP ' + r.status);
+    const r = await publicarSolicitud(sol);
     let idSol = ''; try{ idSol = (await r.clone().json()).name || ''; }catch(e){}
     let arr = [];
     try{ arr = JSON.parse(localStorage.getItem('certsol_' + CLAVE_ACTUAL) || '[]'); }catch(e){}

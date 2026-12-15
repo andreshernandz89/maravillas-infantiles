@@ -1434,9 +1434,39 @@ async function procesarCopiasFirma(){
     }
   }catch(err){ /* silencioso: nunca debe romper la plataforma */ }
 }
+/* ===== Adjuntos de solicitudes BAJO DEMANDA (2026-12-15) =====
+   Las solicitudes nuevas guardan sus archivos pesados en el nodo hermano
+   solicitudesAdj/{id} y en solicitudesCert solo viajan los metadatos de los
+   archivos (nombre, tipo, tamaño) con la bandera tieneAdjuntos: la
+   suscripción en vivo de solicitudesCert ya no descarga megabytes al abrir
+   la plataforma (esa descarga era la que ahogaba el ingreso y dejaba las
+   escrituras sin acuse). Los archivos de UNA solicitud se traen la primera
+   vez que se abre o se acepta (cargarAdjuntosSol) y quedan en caché
+   (CERTSOL_ADJ) para que los snapshot siguientes no los pierdan. Las
+   solicitudes viejas, con los archivos dentro del registro, se leen igual. */
+const CERTSOL_ADJ = {};
+function solAplicarAdjuntos(id){
+  const s = CERTSOL[id], pes = CERTSOL_ADJ[id];
+  if(!s || !pes) return;
+  if(Array.isArray(pes.adjuntos)) s.adjuntos = pes.adjuntos;
+  if(pes.comprobante) s.comprobante = pes.comprobante;
+  s._adjOk = true;
+}
+async function cargarAdjuntosSol(id){
+  const s = CERTSOL[id]; if(!s) return null;
+  if(!s._adjOk){
+    if(s.tieneAdjuntos && !CERTSOL_ADJ[id] && typeof FB_DB !== 'undefined' && FB_DB){
+      try{ const snap = await FB_DB.ref('solicitudesAdj/' + id).once('value'); const pes = snap && snap.val(); if(pes) CERTSOL_ADJ[id] = pes; }catch(e){ /* nodo no accesible: se sigue con los metadatos */ }
+    }
+    solAplicarAdjuntos(id);
+    s._adjOk = true;
+  }
+  return s;
+}
 let CERTSOL_FETCHING = false;
 function procesarCertSol(snap){
     CERTSOL = (snap && snap.val()) || {};
+    Object.keys(CERTSOL_ADJ).forEach(id => solAplicarAdjuntos(id));
     if(typeof procesarCopiasFirma === 'function') procesarCopiasFirma();
     const cficha = $('card-ficha');
     if(cficha && !cficha.classList.contains('hidden') && typeof FICHA_ID !== 'undefined' && FICHA_ID && typeof renderFichaDocumentos === 'function') renderFichaDocumentos();
@@ -1485,12 +1515,12 @@ function renderCertSolicitudes(){
           + '<button class="btn btn-sec mini" onclick="certRechazar(\'' + s.id + '\')">✖ Rechazar</button>';
       } else acciones = '<span class="ayuda">Solo el dueño o el administrativo pueden aprobar.</span>';
     }
-    const verComp = s.comprobante && s.comprobante.b64 ? ' <button class="btn btn-sec mini" onclick="certVerComprobante(\'' + s.id + '\')">👁 Comprobante</button>' : '';
+    const verComp = s.comprobante && (s.comprobante.b64 || s.tieneAdjuntos) ? ' <button class="btn btn-sec mini" onclick="certVerComprobante(\'' + s.id + '\')">👁 Comprobante</button>' : '';
     const borrar = esOwner() ? ' <button class="btn btn-sec mini" onclick="certEliminarSol(\'' + s.id + '\')">🗑</button>' : '';
     return '<div class="fila" style="justify-content:space-between;align-items:flex-start;border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;margin-top:8px"><div><strong>' + esc(s.estudiante || '') + '</strong> · ' + esc(s.grado || '') + '<div>' + esc(CERT_TIPOS[s.tipo] || s.tipo || '') + ' — $' + Number(s.valor || PRECIO_CERT).toLocaleString('es-CO') + ' · ' + f + '</div><div style="margin-top:4px">' + chip(s.estado) + (s.por ? ' <span class="ayuda">por ' + esc(s.por) + '</span>' : '') + (s.nota ? '<div class="ayuda">Nota: ' + esc(s.nota) + '</div>' : '') + '</div></div><div style="text-align:right">' + acciones + verComp + borrar + '</div></div>';
   }).join('');
 }
-function certVerComprobante(id){ const s = CERTSOL[id]; if(s && s.comprobante) abrirDocPlataforma(s.comprobante); }
+async function certVerComprobante(id){ const s = await cargarAdjuntosSol(id); if(s && s.comprobante) abrirDocPlataforma(s.comprobante); }
 async function certAprobar(id){
   if(MODO_ARCHIVO || SIMULANDO) return;
   if(!puedeAprobarCert()){ alert('Solo el dueño (owner) y el administrativo pueden aprobar certificados.'); return; }
@@ -3496,6 +3526,11 @@ async function matriGuardarDocsPadres(mid, solId){
        máx. 1600 px, JPEG 0.82, solo si quedan más livianas; PDF intactos) para
        que la escritura sea liviana. Los que ya están en Drive (etapa anterior)
        se conservan como enlace: copiaDocNube guarda ambos formatos. */
+    /* Carga bajo demanda (2026-12-15): si el envío es de los nuevos, sus archivos
+       viven en solicitudesAdj y en CERTSOL solo hay metadatos: se traen ahora,
+       antes de preparar la aceptación. */
+    ponProgreso('⏳ Cargando los archivos del envío…');
+    await cargarAdjuntosSol(solId);
     let crudos = Array.isArray(s.adjuntos) ? s.adjuntos.filter(a => !!a) : [];
     if(typeof comprimirFotoB64 === 'function' && crudos.some(a => a.b64 && !a.drive)){
       ponProgreso('⏳ Preparando los archivos…');
@@ -4825,8 +4860,8 @@ function fichaVerDocumento(id){
   const e = DB.estudiantes.find(x=>x.id===FICHA_ID); if(!e) return;
   const d = (e.documentos || []).find(x=>x.id===id); if(d) abrirDocPlataforma(d);
 }
-function fichaVerDocPadre(solId, idx){
-  const s = CERTSOL[solId]; const a = s && s.adjuntos && s.adjuntos[idx];
+async function fichaVerDocPadre(solId, idx){
+  const s = await cargarAdjuntosSol(solId); const a = s && s.adjuntos && s.adjuntos[idx];
   if(a) abrirDocPlataforma(a);
 }
 function fichaEliminarDocumento(id){
@@ -4841,6 +4876,7 @@ async function fichaGuardarDocsPadres(solId){
   if(!puedeEditarFicha()){ alert('Tu perfil no puede guardar documentos.'); return; }
   const e = DB.estudiantes.find(x=>x.id===FICHA_ID); const s = CERTSOL[solId]; if(!e || !s) return;
   if(!Array.isArray(e.documentos)) e.documentos = [];
+  await cargarAdjuntosSol(solId);
   (s.adjuntos || []).forEach(a => { if(e.documentos.length < DOC_MAX_N) e.documentos.push(copiaDocNube(a, { id: 'doc' + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36), categoria: s.categoria || 'Otro', fecha: hoyISO(), por: 'Acudiente', origen: 'Padres' })); });
   guardar();
   try{ await FB_DB.ref('solicitudesCert/' + solId).update({ estado: 'ATENDIDA', por: (perfilActual() || {}).nombre || '', tsResolucion: Date.now() }); }catch(err){}
@@ -7437,7 +7473,7 @@ function renderPagosReportados(){
       + '<div style="display:flex;gap:6px;flex:none;flex-wrap:wrap"><button class="btn btn-sec mini" onclick="pagoVerComprobante(\'' + s.id + '\')">👁 Comprobante</button><button class="btn mini" onclick="pagoConfirmar(\'' + s.id + '\')">✔ Confirmar y registrar</button><button class="btn btn-sec mini" onclick="pagoRechazar(\'' + s.id + '\')">✖ No válido</button></div></div>';
   }).join('');
 }
-function pagoVerComprobante(id){ const s = CERTSOL[id]; if(s && s.comprobante) abrirDocPlataforma(s.comprobante); }
+async function pagoVerComprobante(id){ const s = await cargarAdjuntosSol(id); if(s && s.comprobante) abrirDocPlataforma(s.comprobante); }
 async function pagoPublicarAviso(s, estado, nota){
   if(!s.clave) return;
   try{
