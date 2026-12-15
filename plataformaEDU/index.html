@@ -3227,14 +3227,50 @@ function matriDocsPanelHTML(m){
 async function matriGuardarDocsPadres(mid, solId){
   if(!puedeEditarFicha()){ alert('Tu perfil no puede guardar documentos.'); return; }
   const m = MATRI[mid]; const s = CERTSOL[solId]; if(!m || !s) return;
+  const yo = (perfilActual() || {}).nombre || '';
+  const ahora = Date.now();
+  /* Los adjuntos que aún vivan como b64 se suben primero a Drive (cuando el puente existe):
+     lo que se guarda en la matrícula queda como enlaces livianos y la escritura a Firebase
+     ya no carga con el peso de los archivos (esa era una causa de fallo silencioso). */
+  let adjuntos = (s.adjuntos || []).slice();
+  if(typeof subirDocADrive === 'function'){
+    const ctxM = (typeof ctxDrive === 'function') ? ctxDrive(2027, (typeof nombreMatriculaDe === 'function' ? nombreMatriculaDe(m) : '')) : null;
+    const subidos = [];
+    for(const a of adjuntos) subidos.push((a && a.b64 && !a.drive) ? await subirDocADrive(a, ctxM) : a);
+    adjuntos = subidos;
+  }
   if(!Array.isArray(m.documentos)) m.documentos = [];
-  (s.adjuntos || []).forEach(a => { if(m.documentos.length < DOC_MAX_N) m.documentos.push(copiaDocNube(a, { id: 'doc' + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36), categoria: s.categoria || 'Otro', fecha: hoyISO(), por: 'Acudiente', origen: 'Padres' })); });
+  adjuntos.forEach(a => { if(m.documentos.length < DOC_MAX_N) m.documentos.push(copiaDocNube(a, { id: 'doc' + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36), categoria: s.categoria || 'Otro', fecha: hoyISO(), por: 'Acudiente', origen: 'Padres' })); });
+  /* Duplicados: el acudiente a veces envía los mismos documentos varias veces. Quedan
+     atendidos TODOS los envíos PENDIENTES del mismo estudiante y la misma categoría,
+     no solo el que se abrió: si no, los demás «reviven» como pendientes al recargar. */
+  const docN = normDocMatricula((m.estudiante || {}).docNumero || '');
+  const catS = s.categoria || 'Documentos';
+  const duplicados = Object.keys(CERTSOL || {}).map(id => Object.assign({ id: id }, CERTSOL[id]))
+    .filter(x => x.id !== solId && x.tipoSolicitud === 'DOCUMENTO' && x.estado === 'PENDIENTE' && docN && normDocMatricula(x.docNumero || '') === docN && (x.categoria || 'Documentos') === catS);
   if(!Array.isArray(m.docsEnvios)) m.docsEnvios = [];
-  const entrada = { ts: s.ts || Date.now(), estado: 'ATENDIDA', tsResolucion: Date.now(), categoria: s.categoria || 'Documentos', archivos: (s.adjuntos || []).map(a => a.nombre || 'archivo') };
-  m.docsEnvios = m.docsEnvios.filter(x => (x.ts || 0) !== entrada.ts); m.docsEnvios.push(entrada);
-  try{ await FB_DB.ref('matriculas2027/' + mid).update({ documentos: m.documentos, docsEnvios: m.docsEnvios }); }catch(err){}
-  try{ await FB_DB.ref('solicitudesCert/' + solId).update({ estado: 'ATENDIDA', por: (perfilActual() || {}).nombre || '', tsResolucion: Date.now() }); }catch(err){}
-  if(CERTSOL[solId]){ CERTSOL[solId].estado = 'ATENDIDA'; CERTSOL[solId].tsResolucion = Date.now(); }
+  const registrarEntrada = (tsEnvio, catEnvio, archivosEnvio) => {
+    const entrada = { ts: tsEnvio || ahora, estado: 'ATENDIDA', tsResolucion: ahora, categoria: catEnvio || 'Documentos', archivos: archivosEnvio || [] };
+    m.docsEnvios = m.docsEnvios.filter(x => (x.ts || 0) !== entrada.ts); m.docsEnvios.push(entrada);
+  };
+  registrarEntrada(s.ts, catS, adjuntos.map(a => a.nombre || 'archivo'));
+  duplicados.forEach(x => registrarEntrada(x.ts, x.categoria || 'Documentos', (x.adjuntos || []).map(a => a.nombre || 'archivo')));
+  /* Escrituras SIN catch vacío: si alguna falla, se avisa y NO se muestra el éxito. */
+  try{ await FB_DB.ref('matriculas2027/' + mid).update({ documentos: m.documentos, docsEnvios: m.docsEnvios }); }
+  catch(err){ alert('No se pudieron guardar los documentos en la matrícula: ' + (err && err.message ? err.message : err) + '\n\nEl envío sigue pendiente; inténtalo de nuevo.'); renderMatriculas(); return; }
+  const idsMarcar = [solId].concat(duplicados.map(x => x.id));
+  const fallos = [];
+  for(const idSol of idsMarcar){
+    try{ await FB_DB.ref('solicitudesCert/' + idSol).update({ estado: 'ATENDIDA', por: yo, tsResolucion: ahora }); if(CERTSOL[idSol]){ CERTSOL[idSol].estado = 'ATENDIDA'; CERTSOL[idSol].tsResolucion = ahora; } }
+    catch(err){ fallos.push(idSol); }
+  }
+  if(fallos.length){ alert('Los documentos SÍ quedaron guardados en la matrícula, pero el envío NO quedó marcado como atendido (' + fallos.length + ' registro(s) sin confirmar). Al recargar puede volver a aparecer como pendiente: dale de nuevo «Guardar en la matrícula».'); renderMatriculas(); return; }
+  /* Verificación: se relee el envío en la nube; si no consta ATENDIDA, se avisa en vez de celebrar. */
+  try{
+    const snapV = await FB_DB.ref('solicitudesCert/' + solId).once('value');
+    const vV = snapV ? snapV.val() : null;
+    if(!vV || vV.estado !== 'ATENDIDA'){ alert('OJO: guardé los documentos, pero al verificar en la nube el envío NO aparece como atendido. Al recargar puede verse pendiente otra vez: dale de nuevo «Guardar en la matrícula».'); renderMatriculas(); return; }
+  }catch(err){ /* sin verificación posible: las escrituras ya confirmaron una a una */ }
   sincronizarProceso2027();
   renderMatriculas();
   alert('Documentos guardados en la matrícula. Cuando crees el estudiante, pasarán a su ficha.');
@@ -3243,17 +3279,21 @@ async function matriDescartarDocsPadres(mid, solId){
   if(!puedeEditarFicha()){ alert('Tu perfil no puede descartar envíos.'); return; }
   if(!confirm('¿Descartar este envío del acudiente? Los archivos no se guardarán.')) return;
   const m = MATRI[mid]; const s = CERTSOL[solId];
-  try{ await FB_DB.ref('solicitudesCert/' + solId).update({ estado: 'DESCARTADO', por: (perfilActual() || {}).nombre || '', tsResolucion: Date.now() }); }catch(err){}
+  const yo = (perfilActual() || {}).nombre || '';
+  try{ await FB_DB.ref('solicitudesCert/' + solId).update({ estado: 'DESCARTADO', por: yo, tsResolucion: Date.now() }); }
+  catch(err){ alert('No se pudo descartar el envío: ' + (err && err.message ? err.message : err) + '\n\nEl envío sigue pendiente; inténtalo de nuevo.'); return; }
   if(CERTSOL[solId]){ CERTSOL[solId].estado = 'DESCARTADO'; CERTSOL[solId].tsResolucion = Date.now(); }
   if(m && s){
     if(!Array.isArray(m.docsEnvios)) m.docsEnvios = [];
     const entrada = { ts: s.ts || Date.now(), estado: 'DESCARTADO', tsResolucion: Date.now(), categoria: s.categoria || 'Documentos', archivos: (s.adjuntos || []).map(a => a.nombre || 'archivo') };
     m.docsEnvios = m.docsEnvios.filter(x => (x.ts || 0) !== entrada.ts); m.docsEnvios.push(entrada);
-    try{ await FB_DB.ref('matriculas2027/' + mid).update({ docsEnvios: m.docsEnvios }); }catch(err){}
+    try{ await FB_DB.ref('matriculas2027/' + mid).update({ docsEnvios: m.docsEnvios }); }
+    catch(err){ alert('El envío quedó descartado, pero no se pudo guardar la constancia en la matrícula: ' + (err && err.message ? err.message : err)); }
   }
   sincronizarProceso2027();
   renderMatriculas();
 }
+
 const MATRI_ANIO_DESTINO = 2027; /* Año lectivo al que pertenecen TODAS las matrículas de este módulo. */
 function matriCrearEstudiante(id){
   if(MODO_ARCHIVO || (typeof SIMULANDO !== 'undefined' && SIMULANDO)){ alert('Estás en una vista de solo lectura (año anterior o simulación de perfil). Vuelve a tu vista normal para hacer cambios.'); return; }
