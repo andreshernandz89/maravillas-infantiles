@@ -1135,7 +1135,7 @@ function programarSyncInicialConsulta(){
   if(SYNC_INICIAL_HECHA || SYNC_INICIAL_TIMER) return;
   SYNC_INICIAL_TIMER = setTimeout(()=>{ SYNC_INICIAL_TIMER = null; SYNC_INICIAL_HECHA = true; if(typeof sincronizarConsulta2027 === 'function') sincronizarConsulta2027(false); }, 6000);
 }
-function aplicarDatosNube(datos){ if (typeof MODO_ARCHIVO !== 'undefined' && MODO_ARCHIVO) return; NUBE_YA_APLICO = true; DB = datos; if(!Array.isArray(DB.tareas)) DB.tareas = []; saneamientoNube(); nombresEnMayuscula(); if(typeof respaldoAutomatico === 'function') respaldoAutomatico(); if(typeof autoArchivarAnioAnterior === 'function') autoArchivarAnioAnterior(); if(typeof fusionarPagosWallet === 'function') fusionarPagosWallet(); programarSyncInicialConsulta(); programarMigracionDrive(); if(typeof programarSyncConsultaAuto === 'function') programarSyncConsultaAuto(); guardarCopiaLocal(); const d = dbParaNube(); CLAVES_NUBE.forEach(k=>{ hashNube[k] = hashDe(d[k]); }); }
+function aplicarDatosNube(datos){ if (typeof MODO_ARCHIVO !== 'undefined' && MODO_ARCHIVO) return; NUBE_YA_APLICO = true; DB = datos; if(!Array.isArray(DB.tareas)) DB.tareas = []; saneamientoNube(); nombresEnMayuscula(); if(typeof respaldoAutomatico === 'function') respaldoAutomatico(); if(typeof autoArchivarAnioAnterior === 'function') autoArchivarAnioAnterior(); if(typeof fusionarPagosWallet === 'function') fusionarPagosWallet(); programarSyncInicialConsulta(); programarMigracionDrive(); programarDrenajeAdj(); if(typeof programarSyncConsultaAuto === 'function') programarSyncConsultaAuto(); guardarCopiaLocal(); const d = dbParaNube(); CLAVES_NUBE.forEach(k=>{ hashNube[k] = hashDe(d[k]); }); }
 let MATRI = {}, MATRI_ACTIVO = false, MATRI_SEL = '';
 let CERTSOL = {}, CERTSOL_ACTIVO = false;
 const PRECIO_CERT = 12000;
@@ -1462,6 +1462,127 @@ async function cargarAdjuntosSol(id){
     s._adjOk = true;
   }
   return s;
+}
+/* ===== DRENAJE de solicitudes viejas a solicitudesAdj (2026-12-15) =====
+   Las solicitudes antiguas traen sus archivos pesados DENTRO del registro
+   (b64) y la suscripción en vivo de solicitudesCert los descarga en cada
+   sesión: esa inundación era la que ahogaba el ingreso y dejaba las
+   escrituras sin acuse. Esta migración automática (solo en sesión del
+   dueño, sin botón, por tandas de 5 cada 3 minutos) copia los archivos
+   completos al nodo hermano solicitudesAdj/{id} y SOLO cuando esa copia
+   confirma deja en la solicitud los metadatos {nombre, tipo, tam} con la
+   bandera tieneAdjuntos: true — la misma forma que ya escriben los envíos
+   nuevos de Padres, que la plataforma trae bajo demanda con
+   cargarAdjuntosSol. La información NUNCA se borra: el b64 solo sale del
+   registro cuando su copia aparte está confirmada; si algo falla, la
+   solicitud queda intacta y otra pasada la reintenta. Es idempotente:
+   una solicitud ya drenada (tieneAdjuntos) no se vuelve a tocar.
+   EXCLUSIONES: jamás se drenan las solicitudes con copiaCorreoPendiente
+   ni las de documentos firmados (categoría de firma o archivos HTML
+   firmados): las firmas permanecen dentro de su registro porque
+   procesarCopiasFirma usa su contenido para enviar la copia por correo.
+   Si una solicitud MEZCLA una firma con otros adjuntos, se deja completa
+   sin drenar (decisión conservadora: antes intacta que partida). */
+let DRENAR_ADJ_CORRIENDO = false, DRENAR_ADJ_LISTA = false, DRENAR_ADJ_TOTAL = 0, DRENAR_PROG = false, DRENAR_ADJ_TIMER = null;
+const DRENAR_CATS_FIRMA = ['Autorización de uso de imagen (firmada)', 'Contrato de matrícula (firmado)'];
+function drenarAdjInfo(txt){
+  try{
+    let el = document.getElementById('drenar-adj-info');
+    if(!el){ const ref = document.getElementById('respaldo-info'); if(!ref) return; el = document.createElement('p'); el.className = 'ayuda'; el.id = 'drenar-adj-info'; ref.parentNode.insertBefore(el, ref.nextSibling); }
+    el.textContent = txt;
+  }catch(e){}
+}
+function docEsFirmaHtml(d){
+  if(!d) return false;
+  const nom = String(d.nombre || '').toLowerCase();
+  return (d.tipo || '') === 'text/html' || nom.slice(-5) === '.html' || (typeof d.b64 === 'string' && d.b64.indexOf('data:text/html') === 0);
+}
+function solDrenable(s){
+  /* Devuelve el objeto de archivos pesados a copiar, o null si la
+     solicitud no aplica o está excluida. */
+  if(!s || s.tieneAdjuntos) return null;
+  if(s.copiaCorreoPendiente) return null;
+  if(DRENAR_CATS_FIRMA.indexOf(s.categoria || '') >= 0) return null;
+  const adjs = Array.isArray(s.adjuntos) ? s.adjuntos : [];
+  if(adjs.some(docEsFirmaHtml)) return null;
+  if(s.comprobante && docEsFirmaHtml(s.comprobante)) return null;
+  const pesados = {};
+  if(adjs.some(a => a && a.b64)) pesados.adjuntos = adjs;
+  if(s.comprobante && s.comprobante.b64) pesados.comprobante = s.comprobante;
+  return (pesados.adjuntos || pesados.comprobante) ? pesados : null;
+}
+function contarDrenables(){
+  let n = 0;
+  for(const sid of Object.keys(CERTSOL || {})) if(solDrenable(CERTSOL[sid])) n++;
+  return n;
+}
+async function drenarSolicitudesAdj(){
+  if(DRENAR_ADJ_CORRIENDO || typeof FB_DB === 'undefined' || !FB_DB) return;
+  if(typeof esOwner !== 'function' || !esOwner()) return;
+  if((typeof MODO_ARCHIVO !== 'undefined' && MODO_ARCHIVO) || (typeof SIMULANDO !== 'undefined' && SIMULANDO)) return;
+  if(typeof CERTSOL === 'undefined' || !CERTSOL || !Object.keys(CERTSOL).length) return;
+  if(DRENAR_ADJ_LISTA && !contarDrenables()) return;
+  DRENAR_ADJ_CORRIENDO = true;
+  const conTope = (p, ms) => Promise.race([Promise.resolve(p).then(() => true, () => false), new Promise(res => setTimeout(() => res(null), ms || 30000))]);
+  const MAX = 5; let n = 0;
+  const duerme = ms => new Promise(r => setTimeout(r, ms));
+  const metaD = a => a ? { nombre: a.nombre || '', tipo: a.tipo || '', tam: (typeof a.tam === 'number' ? a.tam : Math.round(String(a.b64 || '').length * 3 / 4)) } : a;
+  const mismaSerie = (x, y) => { const a = Array.isArray(x) ? x : [], b = Array.isArray(y) ? y : []; return a.length === b.length && a.every((d, i) => ((d && d.nombre) || '') === ((b[i] && b[i].nombre) || '')); };
+  try{
+    for(const sid of Object.keys(CERTSOL)){
+      if(n >= MAX) break;
+      const s0 = CERTSOL[sid];
+      if(!solDrenable(s0)) continue;
+      /* Contra el registro VIVO justo antes de escribir (los snapshot
+         reemplazan CERTSOL: trabajar con una foto vieja podría partir
+         una solicitud que cambió mientras tanto). */
+      const sVivo = CERTSOL[sid];
+      const pesados = solDrenable(sVivo);
+      if(!pesados) continue;
+      /* 1) Copia completa al nodo hermano; solo se sigue si CONFIRMA. */
+      const okSet = await conTope(FB_DB.ref('solicitudesAdj/' + sid).set(pesados), 60000);
+      if(!okSet) continue;
+      /* 2) Si el registro cambió durante la copia, no se toca: la
+            solicitud sigue intacta y la próxima pasada recopia y drena. */
+      const sVivo2 = CERTSOL[sid];
+      if(!solDrenable(sVivo2)) continue;
+      if(pesados.adjuntos && !mismaSerie(sVivo2.adjuntos, pesados.adjuntos)) continue;
+      if(pesados.comprobante && (!sVivo2.comprobante || (sVivo2.comprobante.nombre || '') !== (pesados.comprobante.nombre || ''))) continue;
+      const cambios = { tieneAdjuntos: true };
+      if(pesados.adjuntos) cambios.adjuntos = sVivo2.adjuntos.map(metaD);
+      if(pesados.comprobante) cambios.comprobante = metaD(sVivo2.comprobante);
+      const okUpd = await conTope(FB_DB.ref('solicitudesCert/' + sid).update(cambios), 30000);
+      if(!okUpd) continue;
+      /* 3) Reflejo local: la caché conserva los archivos completos para
+            esta sesión y el registro queda con metadatos + bandera,
+            igual que tras un snapshot nuevo. */
+      CERTSOL_ADJ[sid] = pesados;
+      const sFin = CERTSOL[sid];
+      if(sFin){
+        if(pesados.adjuntos) sFin.adjuntos = cambios.adjuntos;
+        if(pesados.comprobante) sFin.comprobante = cambios.comprobante;
+        sFin.tieneAdjuntos = true;
+        solAplicarAdjuntos(sid);
+      }
+      n++; await duerme(120);
+    }
+  }catch(e){}
+  DRENAR_ADJ_CORRIENDO = false;
+  DRENAR_ADJ_TOTAL += n;
+  const quedan = contarDrenables();
+  if(!quedan){
+    DRENAR_ADJ_LISTA = true;
+    if(DRENAR_ADJ_TIMER){ clearInterval(DRENAR_ADJ_TIMER); DRENAR_ADJ_TIMER = null; }
+    drenarAdjInfo(DRENAR_ADJ_TOTAL
+      ? '🗂 Solicitudes: todas las que traían archivos pesados dentro del registro ya los tienen en su nodo aparte (' + DRENAR_ADJ_TOTAL + ' drenadas desde esta sesión); la plataforma ya no los descarga al abrir.'
+      : '🗂 Solicitudes: ninguna trae archivos pesados dentro del registro; no hay nada por drenar.');
+  } else {
+    drenarAdjInfo('🗂 Solicitudes: ' + DRENAR_ADJ_TOTAL + ' drenadas a su nodo aparte desde esta sesión; quedan ' + quedan + ' por drenar (sigue solo por tandas).');
+  }
+}
+function programarDrenajeAdj(){
+  if(DRENAR_PROG) return; DRENAR_PROG = true;
+  setTimeout(() => { drenarSolicitudesAdj(); if(!DRENAR_ADJ_TIMER) DRENAR_ADJ_TIMER = setInterval(drenarSolicitudesAdj, 180000); }, 20000);
 }
 let CERTSOL_FETCHING = false;
 function procesarCertSol(snap){
@@ -3830,6 +3951,7 @@ function postAplicarNube(){
   if(typeof fusionarPagosWallet === 'function') fusionarPagosWallet();
   if(typeof programarSyncInicialConsulta === 'function') programarSyncInicialConsulta();
   if(typeof programarMigracionDrive === 'function') programarMigracionDrive();
+  if(typeof programarDrenajeAdj === 'function') programarDrenajeAdj();
   if(typeof programarSyncConsultaAuto === 'function') programarSyncConsultaAuto();
   guardarCopiaLocal();
 }
