@@ -3772,16 +3772,21 @@ async function matriQuitarDeProximo(m){
   }catch(err){}
 }
 function matriVer(id){ MATRI_SEL = (MATRI_SEL === id) ? '' : id; renderMatriculas(); }
-function matriEstado(id, estado){
+async function matriEstado(id, estado){
   if(MODO_ARCHIVO || (typeof SIMULANDO !== 'undefined' && SIMULANDO)){ alert('Estás en una vista de solo lectura (año anterior o simulación de perfil). Vuelve a tu vista normal para hacer cambios.'); return; }
   if(!FB_DB) return;
   const antes = etapaDe(MATRI[id] || {});
-  FB_DB.ref('matriculas2027/' + id).update({ estado })
-    .then(() => { if(MATRI[id]) MATRI[id].estado = estado; sincronizarProceso2027();
-      const avance = (antes === 'NUEVA' && estado === 'PROCESO') || (antes === 'PROCESO' && estado === 'ADMITIDA');
-      if (avance) matriAvisarCorreoAuto(id, estado);
-    })
-    .catch(err => alert('No se pudo guardar el cambio: ' + err.message));
+  /* Doble vía con confirmación (2026-12-15): la escritura directa se quedaba
+     esperando el acuse con la conexión de Firebase caída y el cambio de
+     etapa (Admitir, En proceso) se perdía al recargar la página. */
+  const okEst = await escribirNubeSeguro('matriculas2027/' + id, { estado: estado }, true);
+  if(!okEst){ alert('No se pudo guardar el cambio: la nube no confirmó. Revisa tu conexión e inténtalo de nuevo.'); return; }
+  if(MATRI[id]) MATRI[id].estado = estado;
+  sincronizarProceso2027();
+  renderMatriculas();
+  if(typeof renderPanelNotificaciones === 'function') renderPanelNotificaciones();
+  const avance = (antes === 'NUEVA' && estado === 'PROCESO') || (antes === 'PROCESO' && estado === 'ADMITIDA');
+  if (avance) matriAvisarCorreoAuto(id, estado);
 }
 /* Aviso de etapa AUTOMÁTICO (pedido de Andres, 2026-11-08): al avanzar una
  * solicitud a PROCESO, ADMITIDA o IMPORTADA, el correo de la etapa sale solo,
@@ -3806,7 +3811,7 @@ async function matriAvisarCorreoAuto(id, etapa){
     if (!resp || !resp.ok) throw new Error((resp && resp.error) || 'El puente no respondió.');
     const ts = Date.now();
     const avisos = Object.assign({}, m.avisosCorreo || {}); avisos[etapa] = ts;
-    if (FB_DB) await FB_DB.ref('matriculas2027/' + id).update({ avisoCorreoEtapa: { etapa: etapa, ts: ts }, avisosCorreo: avisos });
+    if (FB_DB) await escribirNubeSeguro('matriculas2027/' + id, { avisoCorreoEtapa: { etapa: etapa, ts: ts }, avisosCorreo: avisos }, true);
     m.avisoCorreoEtapa = { etapa: etapa, ts: ts }; m.avisosCorreo = avisos;
     renderMatriculas();
   }catch(err){
@@ -4030,15 +4035,15 @@ async function matriDescartarDocsPadres(mid, solId){
   if(!confirm('¿Descartar este envío del acudiente? Los archivos no se guardarán.')) return;
   const m = MATRI[mid]; const s = CERTSOL[solId];
   const yo = (perfilActual() || {}).nombre || '';
-  try{ await FB_DB.ref('solicitudesCert/' + solId).update({ estado: 'DESCARTADO', por: yo, tsResolucion: Date.now() }); }
-  catch(err){ alert('No se pudo descartar el envío: ' + (err && err.message ? err.message : err) + '\n\nEl envío sigue pendiente; inténtalo de nuevo.'); return; }
+  const okDescM = await escribirNubeSeguro('solicitudesCert/' + solId, { estado: 'DESCARTADO', por: yo, tsResolucion: Date.now() }, true);
+  if(!okDescM){ alert('No se pudo descartar el envío: la nube no confirmó el cambio.\n\nEl envío sigue pendiente; inténtalo de nuevo.'); return; }
   if(CERTSOL[solId]){ CERTSOL[solId].estado = 'DESCARTADO'; CERTSOL[solId].tsResolucion = Date.now(); }
   if(m && s){
     if(!Array.isArray(m.docsEnvios)) m.docsEnvios = [];
     const entrada = { ts: s.ts || Date.now(), estado: 'DESCARTADO', tsResolucion: Date.now(), categoria: s.categoria || 'Documentos', archivos: (s.adjuntos || []).map(a => a.nombre || 'archivo') };
     m.docsEnvios = m.docsEnvios.filter(x => (x.ts || 0) !== entrada.ts); m.docsEnvios.push(entrada);
-    try{ await FB_DB.ref('matriculas2027/' + mid).update({ docsEnvios: m.docsEnvios }); }
-    catch(err){ alert('El envío quedó descartado, pero no se pudo guardar la constancia en la matrícula: ' + (err && err.message ? err.message : err)); }
+    const okConst = await escribirNubeSeguro('matriculas2027/' + mid, { docsEnvios: m.docsEnvios }, true);
+    if(!okConst){ alert('El envío quedó descartado, pero no se pudo guardar la constancia en la matrícula: la nube no confirmó el cambio.'); }
   }
   sincronizarProceso2027();
   renderMatriculas();
@@ -4117,7 +4122,7 @@ async function matriCrearEstudianteEn(id, anioDestino){
   }
   registrarCambio('Estudiante creado desde el formulario de matrícula 2027 para el año ' + anioDestino + ': ' + nombre + ' (' + curso.nombre + ')');
   guardar();
-  try{ await FB_DB.ref('matriculas2027/' + id).update({ estado: 'IMPORTADA', anioCreado: anioDestino }); m.estado = 'IMPORTADA'; m.anioCreado = anioDestino; }
+  try{ const okImp = await escribirNubeSeguro('matriculas2027/' + id, { estado: 'IMPORTADA', anioCreado: anioDestino }, true); if(!okImp) throw new Error('la nube no confirmó el cambio de etapa'); m.estado = 'IMPORTADA'; m.anioCreado = anioDestino; }
   catch(err){ alert('La ficha se creó, pero no se pudo actualizar la etapa de la matrícula: ' + err.message); }
   sincronizarProceso2027();
   renderMatriculas();
@@ -4142,7 +4147,7 @@ async function matriDevolverAdmitidoProximo(id){
     registrarCambio('Matrícula devuelta a Admitido; se retiró la pre-matrícula del año ' + anio + ' creada por error');
     guardar();
   }
-  try{ await FB_DB.ref('matriculas2027/' + id).update({ estado: 'ADMITIDA', anioCreado: null }); m.estado = 'ADMITIDA'; m.anioCreado = null; }
+  try{ const okDev = await escribirNubeSeguro('matriculas2027/' + id, { estado: 'ADMITIDA', anioCreado: null }, true); if(!okDev) throw new Error('la nube no confirmó el cambio de etapa'); m.estado = 'ADMITIDA'; m.anioCreado = null; }
   catch(err){ alert('No se pudo actualizar la etapa: ' + err.message); return; }
   sincronizarProceso2027();
   renderMatriculas();
@@ -4415,7 +4420,7 @@ function normalizarDB(){
   if(!DB.cierres || typeof DB.cierres !== 'object' || Array.isArray(DB.cierres)) DB.cierres = {};
   if(!Array.isArray(DB.perfiles)) DB.perfiles = [];
   if(!Array.isArray(DB.perfilesEliminados)) DB.perfilesEliminados = [];
-  if(PERFILES_NUBE_RECIBIDOS) sembrarPerfilesBase();
+  if(PERFILES_NUBE_RECIBIDOS || !FB_DB) sembrarPerfilesBase(); /* Sin Firebase en esta sesión (FB_DB null) no hay nube que pueda entregar la lista: la siembra local es la única fuente de perfiles y conserva el comportamiento histórico. Con Firebase cargado, manda la entrega de la nube. */
   DB.perfiles.forEach(p=>{
     if(!p.clave && p.pin) p.clave = p.pin;
     if(!p.usuario) p.usuario = normNombre(p.nombre).split(' ')[0].toLowerCase();
@@ -5318,8 +5323,8 @@ async function fichaGuardarDocsPadres(solId){
   await cargarAdjuntosSol(solId);
   (s.adjuntos || []).forEach(a => { if(e.documentos.length < DOC_MAX_N) e.documentos.push(copiaDocNube(a, { id: 'doc' + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36), categoria: s.categoria || 'Otro', fecha: hoyISO(), por: 'Acudiente', origen: 'Padres' })); });
   guardar();
-  try{ await FB_DB.ref('solicitudesCert/' + solId).update({ estado: 'ATENDIDA', por: (perfilActual() || {}).nombre || '', tsResolucion: Date.now() }); }catch(err){}
-  if(CERTSOL[solId]){ CERTSOL[solId].estado = 'ATENDIDA'; CERTSOL[solId].tsResolucion = Date.now(); }
+  const okAt = await escribirNubeSeguro('solicitudesCert/' + solId, { estado: 'ATENDIDA', por: (perfilActual() || {}).nombre || '', tsResolucion: Date.now() }, true);
+  if(okAt && CERTSOL[solId]){ CERTSOL[solId].estado = 'ATENDIDA'; CERTSOL[solId].tsResolucion = Date.now(); }
   sincronizarConsultaTrasDocs();
   renderFichaDocumentos();
   alert('Documentos guardados en el perfil de ' + e.nombre + '.');
@@ -5327,8 +5332,8 @@ async function fichaGuardarDocsPadres(solId){
 async function fichaDescartarDocsPadres(solId){
   if(!puedeEditarFicha()){ alert('Tu perfil no puede descartar envíos.'); return; }
   if(!confirm('¿Descartar este envío del acudiente? Los archivos no se guardarán en el perfil.')) return;
-  try{ await FB_DB.ref('solicitudesCert/' + solId).update({ estado: 'DESCARTADO', por: (perfilActual() || {}).nombre || '', tsResolucion: Date.now() }); }catch(err){}
-  if(CERTSOL[solId]){ CERTSOL[solId].estado = 'DESCARTADO'; CERTSOL[solId].tsResolucion = Date.now(); }
+  const okDescF = await escribirNubeSeguro('solicitudesCert/' + solId, { estado: 'DESCARTADO', por: (perfilActual() || {}).nombre || '', tsResolucion: Date.now() }, true);
+  if(okDescF && CERTSOL[solId]){ CERTSOL[solId].estado = 'DESCARTADO'; CERTSOL[solId].tsResolucion = Date.now(); }
   sincronizarConsultaTrasDocs();
   renderFichaDocumentos();
 }
@@ -7806,6 +7811,19 @@ function renderPanelNotificaciones(){
     } else if(x.tipoSolicitud === 'DOCUMENTO'){
       const estD = (DB.estudiantes || []).find(e => docsPadresDe(e).some(s => s.id === id));
       const midD = !estD ? Object.keys(MATRI || {}).find(k => matriDocsPadresDe(MATRI[k]).some(s => s.id === id)) : '';
+      if(midD){
+        /* Autocuración (2026-12-15): si la matrícula ya registra este envío
+           como ATENDIDA en sus docsEnvios, la solicitud quedó sin marcar en
+           el servidor: se corrige sola y el aviso no vuelve a salir. Pasaba
+           con los envíos cuyas marcas se perdieron en las escrituras
+           fallidas del 14 de diciembre (el caso Maximiliano). */
+        const yaA = (Array.isArray(MATRI[midD].docsEnvios) ? MATRI[midD].docsEnvios : []).some(en => en && en.ts === x.ts && en.estado === 'ATENDIDA');
+        if(yaA){
+          if(!window.__solHeal) window.__solHeal = {};
+          if(!window.__solHeal[id]){ window.__solHeal[id] = true; escribirNubeSeguro('solicitudesCert/' + id, { estado: 'ATENDIDA', por: (p && p.nombre) || '', tsResolucion: Date.now() }, true).then(ok => { if(ok && CERTSOL[id]){ CERTSOL[id].estado = 'ATENDIDA'; renderPanelNotificaciones(); } }); }
+          return;
+        }
+      }
       items.push({ ts: x.ts || 0, icono: '📁', tab: estD ? 'cursos' : 'matriculas', solDoc: id, destinoDoc: estD ? 'ficha' : (midD ? 'matri' : ''),
         texto: '<strong>Documentos enviados por un padre</strong> · ' + esc(x.estudiante || '') + (x.grado ? ' (' + esc(x.grado) + ')' : '') + ' · ' + ((x.adjuntos || []).length) + ' archivo(s)' + (estD ? ': pulsa «Ver» para abrir su perfil y guardarlos' : (midD ? ': pulsa «Ver» para abrir su matrícula y guardarlos' : ' · no coincide con ningún estudiante ni aspirante registrado: puedes descartar este aviso (el registro no se borra)')) });
     } else if(x.tipoSolicitud !== 'JUSTIFICACION'){
@@ -7828,9 +7846,8 @@ function renderPanelNotificaciones(){
     const f = it.ts ? new Date(it.ts).toLocaleString('es-CO', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
     return '<div style="display:flex;justify-content:space-between;gap:10px;align-items:center;padding:8px 0;border-top:1px solid #eef1f6">'
       + '<div style="min-width:0">' + it.icono + ' ' + it.texto + (f ? '<div style="font-size:12px;color:#7a8699;margin-top:1px">' + esc(f) + '</div>' : '') + '</div>'
-      + (it.solDoc ? (it.destinoDoc
-          ? '<button class="btn mini" style="flex:none" onclick="verNotifDocumento(\'' + it.solDoc + '\')">Ver</button>'
-          : '<button class="btn btn-sec mini" style="flex:none" onclick="notifDescartarDocumento(\'' + it.solDoc + '\')">Descartar</button>')
+      + (it.solDoc ? ((it.destinoDoc ? '<button class="btn mini" style="flex:none" onclick="verNotifDocumento(\'' + it.solDoc + '\')">Ver</button>' + ' ' : '')
+          + '<button class="btn btn-sec mini" style="flex:none" onclick="notifDescartarDocumento(\'' + it.solDoc + '\')">Descartar</button>')
         : '<button class="btn mini" style="flex:none" onclick="verTab(\'' + it.tab + '\')">Ver</button>') + '</div>';
   }).join('');
   cont.innerHTML = '<div style="background:#ffffff;border:1.5px solid #c9bffa;border-radius:12px;padding:12px 14px;margin:12px 0;box-shadow:var(--sombra)">'
@@ -7863,8 +7880,8 @@ function verNotifDocumento(solId){
 async function notifDescartarDocumento(solId){
   const s = CERTSOL[solId]; if(!s) return;
   if(!confirm('¿Descartar este envío de documentos de «' + (s.estudiante || 'sin nombre') + '»? Quedará marcado como DESCARTADO y dejará de aparecer en las notificaciones. El registro NO se borra.')) return;
-  try{ await FB_DB.ref('solicitudesCert/' + solId).update({ estado: 'DESCARTADO', por: (perfilActual() || {}).nombre || '', tsResolucion: Date.now() }); }
-  catch(err){ alert('No se pudo descartar el envío: ' + (err && err.message ? err.message : err)); return; }
+  const okDesc = await escribirNubeSeguro('solicitudesCert/' + solId, { estado: 'DESCARTADO', por: (perfilActual() || {}).nombre || '', tsResolucion: Date.now() }, true);
+  if(!okDesc){ alert('No se pudo descartar el envío: la nube no confirmó el cambio. Revisa tu conexión e inténtalo de nuevo.'); return; }
   if(CERTSOL[solId]){ CERTSOL[solId].estado = 'DESCARTADO'; CERTSOL[solId].tsResolucion = Date.now(); }
   renderPanelNotificaciones();
 }
