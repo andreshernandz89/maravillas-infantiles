@@ -1091,7 +1091,37 @@ let FB_AUTH = null, FB_DB = null, NUBE_LISTA = false, ultimoEnvioNube = 0, timer
 let CLAVES_PEND = {};
 try{ firebase.initializeApp(FB_CONFIG); FB_AUTH = firebase.auth(); FB_DB = firebase.database(); }catch(e){ console.error('Firebase no cargó', e); }
 const CLAVES_NUBE = ['instituto','cursos','estudiantes','notas','extra','parciales','asistencia','planeadores','observadores','perfiles','perfilesEliminados','auditoria','pagos','nomina','facturacion','calendario','cierres','tareas','faltaMarca','faltaAvisos','novedades','cumpleAvisos'];
-function hashDe(v){ try{ return JSON.stringify(v === undefined ? null : v); }catch(e){ return ''; } }
+function hashDe(v){
+  /* Huella barata (Fase 0, 2026-12-15): antes era el JSON.stringify COMPLETO
+     del valor y hashNube guardaba esa cadena gigante por cada una de las 22
+     claves (~17 MB de texto por guardado). Ahora se recorre el valor y se
+     acumulan dos huellas rodantes sobre el contenido real de cada hoja, sin
+     construir la cadena completa; las cadenas muy largas (los b64) se
+     muestrean (inicio, centro, final y longitud), porque esos documentos
+     nunca se editan en sitio: se reemplazan enteros y cambia su longitud.
+     La semántica que usan hashNube y el eco propio se conserva: si
+     cualquier hoja cambia, la huella cambia. */
+  try{
+    let h1 = 5381, h2 = 52711, largo = 0, nodos = 0;
+    const acum = s => { for(let i = 0; i < s.length; i++){ const c = s.charCodeAt(i); h1 = ((h1 * 33) ^ c) >>> 0; h2 = ((h2 * 37) + c) >>> 0; } largo += s.length; };
+    const camina = x => {
+      nodos++;
+      if(x === null || x === undefined){ acum('~'); return; }
+      const t = typeof x;
+      if(t === 'string'){
+        if(x.length > 4096){ const m = Math.floor(x.length / 2); acum('S' + x.length + ':' + x.slice(0, 512) + x.slice(m - 256, m + 256) + x.slice(-512)); }
+        else acum('s' + x.length + ':' + x);
+        return;
+      }
+      if(t === 'number' || t === 'boolean'){ acum('v' + String(x)); return; }
+      if(Array.isArray(x)){ acum('[' + x.length); for(let i = 0; i < x.length; i++) camina(x[i]); acum(']'); return; }
+      if(t === 'object'){ const ks = Object.keys(x); acum('{' + ks.length); for(let i = 0; i < ks.length; i++){ acum('k' + ks[i]); camina(x[ks[i]]); } acum('}'); return; }
+      acum(t);
+    };
+    camina(v === undefined ? null : v);
+    return 'h' + nodos + ':' + largo + ':' + h1.toString(36) + '.' + h2.toString(36);
+  }catch(e){ return 'e' + Date.now() + '.' + Math.random(); }
+}
 let hashNube = {};
 /* ============ LIBRERÍAS PESADAS BAJO DEMANDA (2026-12-14) ============
    JSZip, pdf.js y QRCode solo hacen falta al leer el documento del
@@ -1102,13 +1132,15 @@ let hashNube = {};
 const LIBS_PEREZOSAS = {
   jszip: { url: 'https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js', global: 'JSZip' },
   pdfjs: { url: 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js', global: 'pdfjsLib' },
-  qrcode: { url: 'https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js', global: 'QRCode' }
+  qrcode: { url: 'https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js', global: 'QRCode' },
+  storage: { url: 'https://www.gstatic.com/firebasejs/10.12.2/firebase-storage-compat.js', global: '__storageNunca', ya: () => (typeof firebase !== 'undefined' && typeof firebase.storage === 'function') }
 };
 const _libsPromesas = {};
 function cargarLib(nombre){
   const def = LIBS_PEREZOSAS[nombre];
   if(!def) return Promise.resolve(false);
-  if(typeof window !== 'undefined' && typeof window[def.global] !== 'undefined') return Promise.resolve(true);
+  if(def.ya){ if(def.ya()) return Promise.resolve(true); }
+  else if(typeof window !== 'undefined' && typeof window[def.global] !== 'undefined') return Promise.resolve(true);
   if(_libsPromesas[nombre]) return _libsPromesas[nombre];
   _libsPromesas[nombre] = new Promise(res => {
     try{
@@ -1116,7 +1148,7 @@ function cargarLib(nombre){
       s.src = def.url; s.async = true;
       s.onload = () => {
         if(nombre === 'pdfjs' && typeof pdfjsLib !== 'undefined' && pdfjsLib.GlobalWorkerOptions) pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
-        res(true);
+        res(def.ya ? !!def.ya() : true);
       };
       s.onerror = () => { delete _libsPromesas[nombre]; res(false); };
       (document.head || document.documentElement).appendChild(s);
@@ -2997,19 +3029,26 @@ async function calConfirmarImport(){
   });
   if(!Array.isArray(DB.calendario)) DB.calendario = [];
   nuevos.forEach(ev => DB.calendario.push(ev));
-  let docOk = false;
+  let docOk = false, docGrande = false;
   try{
-    const docCal = await prepararDocB64({ nombre: CAL_IMPORT.nombre, tipo: CAL_IMPORT.tipo, b64: CAL_IMPORT.b64 });
-    const docCalSet = { nombre: docCal.nombre, tipo: docCal.tipo, ts: Date.now(), b64: docCal.b64 };
-    await FB_DB.ref('consulta2027/docCalendario').set(docCalSet);
-    docOk = true; CAL_DOC_CARGADO = false;
+    const refCal = await subirDocAStorage({ nombre: CAL_IMPORT.nombre, tipo: CAL_IMPORT.tipo, b64: CAL_IMPORT.b64 }, 'calendario/' + sanearNombreStorage(CAL_IMPORT.nombre));
+    if(refCal && refCal.storage){
+      await FB_DB.ref('consulta2027/docCalendario').set({ nombre: refCal.nombre, tipo: refCal.tipo, tam: refCal.tam, ts: Date.now(), storage: refCal.storage });
+      docOk = true; CAL_DOC_CARGADO = false;
+    } else if(refCal && refCal.errorTam){ docGrande = true; }
+    else {
+      const docCal = await prepararDocB64({ nombre: CAL_IMPORT.nombre, tipo: CAL_IMPORT.tipo, b64: CAL_IMPORT.b64 });
+      const docCalSet = { nombre: docCal.nombre, tipo: docCal.tipo, ts: Date.now(), b64: docCal.b64 };
+      await FB_DB.ref('consulta2027/docCalendario').set(docCalSet);
+      docOk = true; CAL_DOC_CARGADO = false;
+    }
   }catch(eDoc){}
   registrarCambio('Calendario: ' + nuevos.length + ' evento(s) importados desde el documento «' + CAL_IMPORT.nombre + '»');
   guardar(); renderCalendario();
   const nombreDoc = CAL_IMPORT.nombre;
   calCancelarImport();
   if(typeof sincronizarConsulta2027 === 'function') sincronizarConsulta2027(true);
-  alert('Listo: se agregaron ' + nuevos.length + ' evento(s) al calendario' + (docOk ? ' y el documento «' + nombreDoc + '» quedó publicado para los padres en la consulta.' : '. OJO: el documento no se pudo publicar (revisa la conexión); los eventos sí quedaron guardados.'));
+  alert('Listo: se agregaron ' + nuevos.length + ' evento(s) al calendario' + (docGrande ? '. OJO: el documento «' + nombreDoc + '» supera el máximo de 5 MB por archivo y NO se publicó; los eventos sí quedaron guardados.' : (docOk ? ' y el documento «' + nombreDoc + '» quedó publicado para los padres en la consulta.' : '. OJO: el documento no se pudo publicar (revisa la conexión); los eventos sí quedaron guardados.')));
 }
 function abrirB64(nombre, tipo, b64){
   try{
@@ -3146,13 +3185,15 @@ async function moverDocADrive(fileId, ctx){
 
 /* Visor de documentos con LECTURA DUAL (restaurado 2026-12-15: la definición se
    había perdido en una edición del 2026-12-14 y los botones «Ver» quedaban sin
-   función): si el documento vive en Drive abre su enlace; si vive como b64 en
+   función): si el documento vive en Drive abre su enlace; si vive en Firebase
+   Storage (Fase 0, 2026-12-15), resuelve su URL al clic; si vive como b64 en
    Firebase, lo abre con abrirB64. Así los 181 documentos migrados a Drive siguen
-   abriendo igual que los nuevos en b64. */
+   abriendo igual que los demás formatos. */
 function abrirDocPlataforma(doc){
   if(!doc) return;
   if(doc.driveUrl){ window.open(doc.driveUrl, '_blank'); return; }
   if(doc.drive){ window.open('https://drive.google.com/uc?id=' + doc.drive, '_blank'); return; }
+  if(doc.storage){ abrirDocStorage(doc); return; }
   if(doc.b64) abrirB64(doc.nombre || 'documento', doc.tipo || '', doc.b64);
   else alert('No se encontró el archivo.');
 }
@@ -3160,9 +3201,202 @@ function copiaDocNube(a, extra){
   const o = Object.assign({}, extra || {});
   o.nombre = a.nombre || 'documento'; o.tipo = a.tipo || '';
   if(a.drive){ o.drive = a.drive; o.driveUrl = a.driveUrl || ''; if(a.tam) o.tam = a.tam; if(a.driveRuta) o.driveRuta = a.driveRuta; }
+  else if(a.storage){ o.storage = a.storage; if(a.tam) o.tam = a.tam; }
   else o.b64 = a.b64 || '';
   return o;
 }
+/* ================= STORAGE DE ARCHIVOS — FASE 0 (2026-12-15) =================
+   Los documentos (fotos y PDF de fichas, matrículas y calendario) dejan de
+   vivir como b64 DENTRO de la base de datos: suben al bucket de Firebase
+   Storage del mismo proyecto y la RTDB guarda solo la referencia
+   { storage: ruta, nombre, tipo, tam } (~300 B por archivo). La subida y la
+   lectura van DIRECTAS entre el navegador y el bucket (el SDK de Storage se
+   carga perezoso con cargarLib, solo cuando una vista lo necesita) y la URL
+   de descarga se resuelve AL CLIC, sin persistirla (la de getDownloadURL es
+   un enlace-portador permanente: jamás se guarda). Tope por archivo: 5 MB
+   (es el que Andres fijó y el que exigen las reglas del bucket: solo
+   usuarios con sesión, solo imágenes y PDF). Si Storage no responde, las
+   subidas nuevas conservan el b64 de siempre: nunca se pierde un documento
+   por culpa del canal nuevo. */
+const STORAGE_MAX_BYTES = 5 * 1024 * 1024;
+const _storageUrlCache = {};
+let FB_STORAGE = null;
+async function storageRef(){
+  if(FB_STORAGE) return FB_STORAGE;
+  const okLib = await cargarLib('storage');
+  if(!okLib || typeof firebase === 'undefined' || typeof firebase.storage !== 'function') return null;
+  try{ FB_STORAGE = firebase.storage(); }catch(e){ FB_STORAGE = null; }
+  return FB_STORAGE;
+}
+function sanearNombreStorage(n){
+  const s = String(n || 'documento').replace(/[\\/:*?"<>|#%]+/g, '_').replace(/\s+/g, '_').slice(0, 120);
+  return s || 'documento';
+}
+function b64ABytesStg(b64){
+  const bin = atob(String(b64 || '')); const arr = new Uint8Array(bin.length);
+  for(let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+  return arr;
+}
+function b64TamStg(b64){ return Math.round(String(b64 || '').length * 3 / 4); }
+/* Sube un documento { nombre, tipo, b64 } al bucket en la ruta indicada y
+   devuelve la referencia lista para guardar en la RTDB. Las fotos se
+   comprimen ANTES con la misma lógica de siempre (comprimirFotoB64: máx.
+   1600 px, JPEG 0.82, solo si queda más liviana; los PDF no se tocan).
+   Devuelve { errorTam: true } si ni comprimido cabe en los 5 MB (el
+   llamador decide: avisar en las subidas nuevas, dejar intacto en la
+   migración) y null si Storage no respondió (el llamador conserva el b64). */
+async function subirDocAStorage(doc, ruta){
+  if(!doc || !doc.b64 || !ruta) return null;
+  let d = doc;
+  const comp = await comprimirFotoB64(d);
+  if(comp){ d = Object.assign({}, doc, comp); if(typeof d.tam !== 'number') d.tam = b64TamStg(d.b64); }
+  const tam = (typeof d.tam === 'number' && d.tam > 0) ? d.tam : b64TamStg(d.b64);
+  if(tam >= STORAGE_MAX_BYTES) return { errorTam: true, nombre: d.nombre || 'documento', tam: tam };
+  const st = await storageRef();
+  if(!st) return null;
+  try{
+    const ref = st.ref().child(ruta);
+    await ref.put(new Blob([b64ABytesStg(d.b64)], { type: d.tipo || 'application/octet-stream' }));
+    let tamReal = tam;
+    try{ const meta = await ref.getMetadata(); if(meta && meta.size) tamReal = meta.size; }catch(eMeta){}
+    return { nombre: d.nombre || 'documento', tipo: d.tipo || '', tam: tamReal, storage: ruta };
+  }catch(e){ return null; }
+}
+/* URL de descarga resuelta AL CLIC (con caché de sesión): la autorización la
+   hace el SDK con la sesión del usuario en cada resolución. */
+async function urlDeStorage(ruta){
+  if(!ruta) return '';
+  if(_storageUrlCache[ruta]) return _storageUrlCache[ruta];
+  const st = await storageRef(); if(!st) return '';
+  try{ const u = await st.ref().child(ruta).getDownloadURL(); if(u) _storageUrlCache[ruta] = u; return u || ''; }catch(e){ return ''; }
+}
+async function abrirDocStorage(doc){
+  const u = await urlDeStorage(doc && doc.storage);
+  if(u) window.open(u, '_blank');
+  else alert('No se pudo abrir el documento desde el almacenamiento. Revisa tu conexión e inténtalo de nuevo.');
+}
+
+/* ===== MIGRACIÓN DE DOCUMENTOS EXISTENTES A STORAGE (Fase 0, 2026-12-15) =====
+   Automática, SOLO en sesión del dueño, por tandas (3 documentos por pasada,
+   primera a los ~40 s de aplicados los datos y luego cada 3 minutos), con el
+   avance visible en la tarjeta «🛟 Respaldo de seguridad». Misma regla de oro
+   del drenaje de solicitudes: subir al bucket → confirmar (la subida
+   resuelve y se lee su metadata) → SOLO entonces reemplazar el b64 del
+   registro por la referencia. Si algo falla, el registro queda INTACTO y se
+   reintenta en la siguiente pasada. Alcance: (1) documentos de las fichas de
+   estudiantes en cemiDB y (2) documentos de los registros de
+   matriculas2027. Se EXCLUYEN las firmas y los documentos HTML firmados
+   (quedan dentro del registro, como en el drenaje) y los que ya viven en
+   Drive o en Storage. Los que ni comprimidos caben en 5 MB se omiten en la
+   sesión y se cuentan aparte: quedan como están, sin perder nada. */
+let MIGRA_STG_CORRIENDO = false, MIGRA_STG_LISTA = false, MIGRA_STG_TOTAL = 0, MIGRA_STG_GRANDES = 0, MIGRA_STG_PROG = false, MIGRA_STG_TIMER = null;
+const MIGRA_STG_OMITIR = {};
+function migraStgInfo(txt){
+  try{
+    let el = document.getElementById('migra-storage-info');
+    if(!el){ const ref = document.getElementById('respaldo-info'); if(!ref) return; el = document.createElement('p'); el.className = 'ayuda'; el.id = 'migra-storage-info'; ref.parentNode.insertBefore(el, ref.nextSibling); }
+    el.textContent = txt;
+  }catch(e){}
+}
+function docExcluidoStorage(d){
+  if(!d) return true;
+  if(String(d.tipo || '').indexOf('text/html') === 0) return true;
+  if(typeof MIGRA_CATS_FIRMA !== 'undefined' && MIGRA_CATS_FIRMA.indexOf(d.categoria || '') >= 0) return true;
+  return false;
+}
+function docMigrableStorage(d, clave){
+  if(!d || !d.b64 || d.drive || d.storage) return false;
+  if(docExcluidoStorage(d)) return false;
+  if(clave && MIGRA_STG_OMITIR[clave]) return false;
+  return true;
+}
+function contarMigrablesStorage(){
+  let n = 0;
+  (DB.estudiantes || []).forEach(e => { (e.documentos || []).forEach((d, i) => { if(docMigrableStorage(d, 'f|' + e.id + '|' + i)) n++; }); });
+  Object.keys(MATRI || {}).forEach(mid => { const m = MATRI[mid]; if(m) (m.documentos || []).forEach((d, i) => { if(docMigrableStorage(d, 'm|' + mid + '|' + i)) n++; }); });
+  return n;
+}
+async function migrarDocsAStorage(){
+  if(MIGRA_STG_CORRIENDO || typeof FB_DB === 'undefined' || !FB_DB) return;
+  if(typeof esOwner !== 'function' || !esOwner()) return;
+  if((typeof MODO_ARCHIVO !== 'undefined' && MODO_ARCHIVO) || (typeof SIMULANDO !== 'undefined' && SIMULANDO)) return;
+  if(MIGRA_STG_LISTA && !contarMigrablesStorage()) return;
+  const st = await storageRef(); if(!st) return;
+  MIGRA_STG_CORRIENDO = true;
+  const MAX = 3; let n = 0;
+  const duerme = ms => new Promise(r => setTimeout(r, ms));
+  try{
+    /* 1) Fichas de estudiantes (cemiDB): se refleja en el estado local y se
+       persiste con guardar() SOLO si al menos un documento migró. */
+    for(const e of (DB.estudiantes || [])){
+      if(n >= MAX) break;
+      if(!Array.isArray(e.documentos)) continue;
+      const rutasUsadas = {};
+      e.documentos.forEach(d => { if(d && d.storage) rutasUsadas[d.storage] = true; });
+      let cambio = false;
+      for(let i = 0; i < e.documentos.length; i++){
+        if(n >= MAX) break;
+        const d = e.documentos[i];
+        if(!docMigrableStorage(d, 'f|' + e.id + '|' + i)) continue;
+        let ruta = 'fichas/' + e.id + '/' + sanearNombreStorage(d.categoria || 'Otro') + '-' + sanearNombreStorage(d.nombre);
+        let suf = 2; const baseRuta = ruta;
+        while(rutasUsadas[ruta]){ ruta = baseRuta + '-' + suf; suf++; }
+        const refSt = await subirDocAStorage(d, ruta);
+        if(refSt && refSt.storage){
+          rutasUsadas[ruta] = true;
+          e.documentos[i] = Object.assign({}, d, refSt); delete e.documentos[i].b64;
+          n++; cambio = true; await duerme(120);
+        } else if(refSt && refSt.errorTam){
+          MIGRA_STG_OMITIR['f|' + e.id + '|' + i] = true; MIGRA_STG_GRANDES++;
+        }
+      }
+      if(cambio) guardar();
+    }
+    /* 2) Matrículas 2027: escritura puntual del registro, solo si migró algo. */
+    for(const mid of Object.keys(MATRI || {})){
+      if(n >= MAX) break;
+      const m = MATRI[mid]; if(!m || !Array.isArray(m.documentos)) continue;
+      const rutasUsadas = {};
+      m.documentos.forEach(d => { if(d && d.storage) rutasUsadas[d.storage] = true; });
+      let cambio = false;
+      for(let i = 0; i < m.documentos.length; i++){
+        if(n >= MAX) break;
+        const d = m.documentos[i];
+        if(!docMigrableStorage(d, 'm|' + mid + '|' + i)) continue;
+        let ruta = 'matriculas/' + mid + '/' + sanearNombreStorage(d.categoria || 'Otro') + '-' + sanearNombreStorage(d.nombre);
+        let suf = 2; const baseRuta = ruta;
+        while(rutasUsadas[ruta]){ ruta = baseRuta + '-' + suf; suf++; }
+        const refSt = await subirDocAStorage(d, ruta);
+        if(refSt && refSt.storage){
+          rutasUsadas[ruta] = true;
+          m.documentos[i] = Object.assign({}, d, refSt); delete m.documentos[i].b64;
+          n++; cambio = true; await duerme(120);
+        } else if(refSt && refSt.errorTam){
+          MIGRA_STG_OMITIR['m|' + mid + '|' + i] = true; MIGRA_STG_GRANDES++;
+        }
+      }
+      if(cambio) await escribirNubeSeguro('matriculas2027/' + mid, { documentos: m.documentos }, true);
+    }
+  }catch(e){}
+  MIGRA_STG_CORRIENDO = false;
+  MIGRA_STG_TOTAL += n;
+  const quedan = contarMigrablesStorage();
+  const txtGrandes = MIGRA_STG_GRANDES ? (' ' + MIGRA_STG_GRANDES + ' documento(s) superan los 5 MB y quedan como están (no se pierde nada).') : '';
+  if(!quedan){
+    MIGRA_STG_LISTA = true;
+    if(MIGRA_STG_TIMER){ clearInterval(MIGRA_STG_TIMER); MIGRA_STG_TIMER = null; }
+    migraStgInfo(MIGRA_STG_TOTAL
+      ? '📦 Documentos en el almacenamiento: ' + MIGRA_STG_TOTAL + ' migrados desde esta sesión; las fichas y matrículas ya solo guardan el enlace.' + txtGrandes
+      : '📦 Documentos en el almacenamiento: no hay documentos por migrar (las firmas se quedan en el registro, como siempre).' + txtGrandes);
+  } else {
+    migraStgInfo('📦 Documentos al almacenamiento: ' + MIGRA_STG_TOTAL + ' migrados desde esta sesión; quedan ' + quedan + ' por migrar (sigue solo por tandas).' + txtGrandes);
+  }
+}
+function programarMigracionStorage(){
+  if(MIGRA_STG_PROG) return; MIGRA_STG_PROG = true;
+  setTimeout(() => { migrarDocsAStorage(); if(!MIGRA_STG_TIMER) MIGRA_STG_TIMER = setInterval(migrarDocsAStorage, 180000); }, 40000);
+}
+
 
 /* ===== Migración automática de documentos a Drive + organización por carpetas =====
    (solo el dueño, por tandas de 25, sin botón) Dos trabajos en cada pasada:
@@ -3470,6 +3704,21 @@ function horaBogota(d){ try{ return Number(new Intl.DateTimeFormat('en-US', { ti
    tenía abierta, al siguiente ingreso se completa el del día anterior y a las 8 p. m.
    el de ese día. Cada respaldo queda en archivos/respaldos/{AAAA-MM-DD} con su hora
    real de guardado en ts. Los respaldos mensuales viejos ({AAAA-MM}) se conservan. */
+/* Constancia visible del respaldo diario (Fase 0, 2026-12-15): la tarjeta
+   de Respaldo muestra el último intento con su estado (guardado y
+   confirmado / falló) y la causa; también queda en localStorage para que
+   renderRespaldoInfo lo incluya al pintar la tarjeta. */
+function respaldoEstadoAnotar(ok, dia, causa){
+  const txt = ok
+    ? ('💾 Respaldo diario ' + dia + ': guardado y confirmado en la nube hoy a las ' + new Date().toLocaleTimeString('es-CO', { hour: '2-digit', minute: '2-digit' }) + '.')
+    : ('⚠️ Respaldo diario ' + dia + ': NO se pudo guardar' + (causa ? ' (' + causa + ')' : '') + '. Se reintentará en esta sesión y al próximo ingreso del dueño.');
+  try{ localStorage.setItem('cemi_respaldo_estado', JSON.stringify({ ts: Date.now(), dia: dia, ok: !!ok, txt: txt })); }catch(e){}
+  try{
+    let el = document.getElementById('respaldo-estado-info');
+    if(!el){ const ref = document.getElementById('respaldo-info'); if(!ref) return; el = document.createElement('p'); el.className = 'ayuda'; el.id = 'respaldo-estado-info'; ref.parentNode.insertBefore(el, ref.nextSibling); }
+    el.textContent = txt;
+  }catch(e){}
+}
 async function respaldoAutomatico(){
   try{
     if(!FB_DB || (typeof MODO_ARCHIVO !== 'undefined' && MODO_ARCHIVO) || (typeof SIMULANDO !== 'undefined' && SIMULANDO)) return;
@@ -3478,9 +3727,25 @@ async function respaldoAutomatico(){
     const objetivo = horaBogota(ahora) >= 20 ? fechaBogota(ahora) : fechaBogota(new Date(ahora.getTime() - 86400000));
     if(RESPALDO_DIA === objetivo) return;
     RESPALDO_DIA = objetivo;
-    const ref = FB_DB.ref('archivos/respaldos/' + objetivo);
-    const s = await ref.once('value');
-    if(!s.exists()){ await ref.set({ ts: Date.now(), por: p.nombre, datos: dbParaNube() }); indiceArchivosAnotar('respaldos/' + objetivo, true); }
+    /* Fase 0 (2026-12-15): el respaldo se escribe por la vía REST —la que sí
+       confirma— y deja constancia visible con su estado. Antes escribía por
+       el SDK con el error tragado en silencio: el respaldo del 2026-12-14
+       nunca existió y nadie lo supo. La existencia se comprueba leyendo
+       SOLO la marca de tiempo del día (una lectura puntual, sin descargar
+       ningún respaldo). Si la escritura falla, RESPALDO_DIA se libera para
+       reintentar en esta misma sesión y queda el aviso en la tarjeta. */
+    const rutaRes = 'archivos/respaldos/' + objetivo;
+    let existe = null;
+    try{ existe = await fbREST('GET', rutaRes + '/ts', undefined, 20000); }catch(e){ existe = null; }
+    if(existe){ respaldoEstadoAnotar(true, objetivo); return; }
+    try{
+      await fbREST('PUT', rutaRes, { ts: Date.now(), por: p.nombre, datos: dbParaNube() }, 120000);
+      indiceArchivosAnotar('respaldos/' + objetivo, true);
+      respaldoEstadoAnotar(true, objetivo);
+    }catch(e){
+      RESPALDO_DIA = '';
+      respaldoEstadoAnotar(false, objetivo, (e && e.message) || String(e));
+    }
   }catch(e){}
 }
 let ARCHIVO_AUTO_HECHO = false;
@@ -3496,11 +3761,14 @@ async function autoArchivarAnioAnterior(){
     const anioAct = anioDe(DB); const prev = anioAct - 1; if(!prev || prev < 2020) return;
     const sArch = await FB_DB.ref('archivos/' + prev).once('value');
     if(sArch.exists()) return;
-    const sRes = await FB_DB.ref('archivos/respaldos').once('value');
-    const v = sRes.val() || {};
-    const meses = Object.keys(v).filter(k => /^\d{4}-\d{2}(-\d{2})?$/.test(k) && k.indexOf(prev + '-') === 0).sort().reverse(); /* acepta respaldos mensuales y diarios; gana el más reciente */
+    /* Fase 0 (2026-12-15): los candidatos salen del ÍNDICE de archivos y
+       cada respaldo se lee POR ÍTEM solo hasta encontrar el del año; antes
+       se descargaban TODOS los respaldos completos (~17 MB cada uno). */
+    const idxRes = await leerIndiceArchivos();
+    const meses = Object.keys((idxRes && idxRes.respaldos) || {}).filter(k => /^\d{4}-\d{2}(-\d{2})?$/.test(k) && k.indexOf(prev + '-') === 0).sort().reverse(); /* acepta respaldos mensuales y diarios; gana el más reciente */
     for(const mes of meses){
-      const datos = (v[mes] || {}).datos;
+      const sRes = await FB_DB.ref('archivos/respaldos/' + mes).once('value');
+      const datos = (sRes.val() || {}).datos;
       if(datos && datos.estudiantes && datos.instituto && String(datos.instituto.anio) === String(prev)){
         await FB_DB.ref('archivos/' + prev).set(datos);
         indiceArchivosAnotar('anios/' + prev, { estudiantes: (datos.estudiantes || []).length });
@@ -3518,9 +3786,64 @@ async function renderRespaldoInfo(){
   try{
     const idxR = await leerIndiceArchivos();
     const meses = Object.keys(idxR.respaldos || {}).filter(k => /^\d{4}-\d{2}(-\d{2})?$/.test(k)).sort();
-    el.textContent = meses.length ? ('Último respaldo automático: ' + meses[meses.length - 1] + ' · ' + meses.length + ' respaldo(s) guardado(s) en la nube.') : 'Aún no hay respaldos automáticos: el primero se guarda solo en el próximo ingreso del dueño.';
+    let txtRes = meses.length ? ('Último respaldo automático: ' + meses[meses.length - 1] + ' · ' + meses.length + ' respaldo(s) guardado(s) en la nube.') : 'Aún no hay respaldos automáticos: el primero se guarda solo en el próximo ingreso del dueño.';
+    try{ const estRes = JSON.parse(localStorage.getItem('cemi_respaldo_estado') || 'null'); if(estRes && estRes.txt) txtRes += ' ' + estRes.txt; }catch(e){}
+    el.textContent = txtRes;
   }catch(e){ el.textContent = 'No se pudo consultar el historial de respaldos.'; }
 }
+/* ===== REGISTRO DE ERRORES DE LA PLATAFORMA — FASE 0 (2026-12-15) =====
+   Los errores de script y las promesas rechazadas sin manejo se anotan en
+   el nodo salud/errores de la RTDB por la vía REST y se cuentan en la
+   tarjeta de Respaldo (solo el dueño), para que el próximo fallo lo
+   conozca el sistema y no el usuario. Con topes anti-tormenta: máximo un
+   envío por minuto y se conservan los últimos ~50 registros.
+   ⚠️ ESTADO: la regla de la RTDB para salud/errores NO existe todavía —
+   verificado por REST el 2026-12-15, la escritura es DENEGADA (401). El
+   código queda listo pero APAGADO tras la bandera de abajo; el conteo de
+   la sesión sí se muestra en la tarjeta. Cuando se publique en las reglas
+   el nodo "salud": { "errores": { ".read": "auth != null",
+   ".write": "auth != null" } }, basta poner la bandera en true. */
+const SALUD_ERRORES_ACTIVO = false;
+const SALUD_ERRORES_MAX = 50;
+let SALUD_ULTIMO_ENVIO = 0, SALUD_SESION_ERRORES = [];
+function saludErroresPintar(){
+  try{
+    if(typeof esOwner !== 'function' || !esOwner()) return;
+    let el = document.getElementById('salud-errores-info');
+    if(!el){ const ref = document.getElementById('respaldo-info'); if(!ref) return; el = document.createElement('p'); el.className = 'ayuda'; el.id = 'salud-errores-info'; ref.parentNode.insertBefore(el, ref.nextSibling); }
+    const ult = SALUD_SESION_ERRORES[SALUD_SESION_ERRORES.length - 1];
+    el.textContent = '🩺 Errores de la plataforma en esta sesión: ' + SALUD_SESION_ERRORES.length + (ult ? (' · Último: ' + ult.msg) : '') + (SALUD_ERRORES_ACTIVO ? '' : ' · (El registro en la nube está pendiente de la regla de salud/errores.)');
+  }catch(e){}
+}
+async function saludErroresPurgar(){
+  try{
+    if(typeof FB_DB === 'undefined' || !FB_DB) return;
+    const snap = await FB_DB.ref('salud/errores').once('value');
+    const v = snap && snap.val(); if(!v) return;
+    const claves = Object.keys(v).sort();
+    const sobran = claves.length - SALUD_ERRORES_MAX;
+    for(let i = 0; i < sobran; i++){ try{ await fbREST('DELETE', 'salud/errores/' + claves[i], undefined, 15000); }catch(e){ break; } }
+  }catch(e){}
+}
+function registrarErrorPlataforma(msg, fuente){
+  try{
+    const reg = { ts: Date.now(), msg: String(msg || 'Error sin descripción').slice(0, 300), fuente: fuente || '', por: '' };
+    try{ const p = (typeof perfilActual === 'function') ? perfilActual() : null; if(p) reg.por = p.nombre || ''; }catch(e){}
+    SALUD_SESION_ERRORES.push(reg);
+    if(SALUD_SESION_ERRORES.length > 20) SALUD_SESION_ERRORES = SALUD_SESION_ERRORES.slice(-20);
+    saludErroresPintar();
+    if(!SALUD_ERRORES_ACTIVO) return;
+    const ahora = Date.now();
+    if(ahora - SALUD_ULTIMO_ENVIO < 60000) return;
+    SALUD_ULTIMO_ENVIO = ahora;
+    (async () => { try{ await fbREST('PUT', 'salud/errores/' + reg.ts, reg, 15000); saludErroresPurgar(); }catch(e){} })();
+  }catch(e){}
+}
+if(typeof window !== 'undefined' && window.addEventListener){
+  window.addEventListener('error', ev => { try{ registrarErrorPlataforma((ev && ev.message) || 'Error de script', 'ventana'); }catch(e){} });
+  window.addEventListener('unhandledrejection', ev => { try{ const r = ev && ev.reason; registrarErrorPlataforma((r && r.message) || String(r || 'Promesa rechazada sin manejo'), 'promesa'); }catch(e){} });
+}
+
 
 function normUsuarioPadres(s){ return String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]/g, ''); }
 function usuarioPadresBase(nombreCompleto){
@@ -3980,7 +4303,21 @@ async function matriGuardarDocsPadres(mid, solId){
       adjuntos.push(a);
     }
     const docsBase = Array.isArray(m.documentos) ? m.documentos.length : Object.keys(m.documentos || {}).length;
-    const nuevosDocs = adjuntos.slice(0, Math.max(0, DOC_MAX_N - docsBase)).map(a => copiaDocNube(a, { id: 'doc' + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36), categoria: s.categoria || 'Otro', fecha: hoyISO(), por: 'Acudiente', origen: 'Padres' }));
+    /* Fase 0 (2026-12-15): cada adjunto sube primero al bucket de Storage
+       (ruta matriculas/{mid}/…) y la matrícula guarda solo la referencia.
+       Si Storage no responde —o el archivo supera los 5 MB—, se conserva el
+       b64 como hasta hoy: la aceptación nunca pierde un documento. */
+    const nuevosDocs = [];
+    for(const a of adjuntos.slice(0, Math.max(0, DOC_MAX_N - docsBase))){
+      const extraDoc = { id: 'doc' + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36), categoria: s.categoria || 'Otro', fecha: hoyISO(), por: 'Acudiente', origen: 'Padres' };
+      let refA = null;
+      if(a && a.b64 && !a.drive){
+        ponProgreso('⏳ Subiendo los archivos al almacenamiento…');
+        refA = await subirDocAStorage(a, 'matriculas/' + mid + '/' + sanearNombreStorage(extraDoc.categoria) + '-' + sanearNombreStorage(a.nombre));
+      }
+      if(refA && refA.storage) nuevosDocs.push(Object.assign({}, refA, extraDoc));
+      else nuevosDocs.push(copiaDocNube(a, extraDoc));
+    }
     /* Duplicados: el acudiente a veces envía los mismos documentos varias veces.
        Quedan atendidos TODOS los envíos PENDIENTES del mismo estudiante y la
        misma categoría, no solo el que se abrió: si no, los demás «reviven» como
@@ -4252,6 +4589,7 @@ function postAplicarNube(){
   if(typeof programarSyncInicialConsulta === 'function') programarSyncInicialConsulta();
   if(typeof programarMigracionDrive === 'function') programarMigracionDrive();
   if(typeof programarDrenajeAdj === 'function') programarDrenajeAdj();
+  if(typeof programarMigracionStorage === 'function') programarMigracionStorage();
   if(typeof programarSyncConsultaAuto === 'function') programarSyncConsultaAuto();
   guardarCopiaLocal();
 }
@@ -4496,16 +4834,37 @@ function escribirIDB(){
     if(!enLS && typeof window !== 'undefined' && typeof window.mostrarToast === 'function') window.mostrarToast('⚠️ Este equipo no pudo guardar la copia local (¿almacenamiento lleno?). Tus cambios se subirán a la nube de todos modos.', 'error');
   });
 }
-function guardarCopiaLocal(){
-  const txt = JSON.stringify(DB);
-  let enLS = false;
-  try{ localStorage.setItem(LS_KEY, txt); enLS = true; }catch(e){}
-  IDB_PENDIENTE = txt; IDB_ENLS = enLS;
+let COPIA_LOCAL_PENDIENTE = false, COPIA_LOCAL_ULTIMA = 0, COPIA_LOCAL_TIMER = null, COPIA_LOCAL_LS_LIMPIO = false;
+function volcarCopiaLocal(){
+  if(!COPIA_LOCAL_PENDIENTE) return;
+  COPIA_LOCAL_PENDIENTE = false;
+  COPIA_LOCAL_ULTIMA = Date.now();
+  let txt = '';
+  try{ txt = JSON.stringify(DB); }catch(e){ return; }
+  IDB_PENDIENTE = txt; IDB_ENLS = false;
   const espera = 4000 - (Date.now() - IDB_ULTIMO);
   if(espera <= 0){ escribirIDB(); }
   else if(!IDB_TIMER){ IDB_TIMER = setTimeout(() => { IDB_TIMER = null; escribirIDB(); }, espera); }
-  return enLS;
 }
+function guardarCopiaLocal(){
+  /* Fase 0 (2026-12-15): la copia local vive SOLO en IndexedDB. Antes, cada
+     guardar() serializaba la base completa (~17 MB) y la intentaba meter en
+     localStorage, cuyo límite (5–10 MB) hacía fallar el setItem SIEMPRE: de
+     ahí el aviso «este equipo no pudo guardar la copia local» y un
+     JSON.stringify gigante por cada racha de edición. Ahora la
+     serialización se regula (máximo una vez cada 30 s) y lo pendiente se
+     vuelca al ocultar o cerrar la pestaña; la clave vieja de localStorage
+     se retira una sola vez para que ningún lector arranque con una copia
+     congelada. */
+  if(!COPIA_LOCAL_LS_LIMPIO){ COPIA_LOCAL_LS_LIMPIO = true; try{ localStorage.removeItem(LS_KEY); }catch(e){} }
+  COPIA_LOCAL_PENDIENTE = true;
+  const espera = 30000 - (Date.now() - COPIA_LOCAL_ULTIMA);
+  if(espera <= 0){ volcarCopiaLocal(); }
+  else if(!COPIA_LOCAL_TIMER){ COPIA_LOCAL_TIMER = setTimeout(() => { COPIA_LOCAL_TIMER = null; volcarCopiaLocal(); }, espera); }
+  return true;
+}
+if(typeof document !== 'undefined' && document.addEventListener){ document.addEventListener('visibilitychange', () => { try{ if(document.visibilityState === 'hidden') volcarCopiaLocal(); }catch(e){} }); }
+if(typeof window !== 'undefined' && window.addEventListener){ window.addEventListener('beforeunload', () => { try{ volcarCopiaLocal(); }catch(e){} }); }
 let IDB_HIDRATADO = false;
 async function cargarDesdeIDB(){
   try{
@@ -5023,12 +5382,16 @@ async function fichaSubirASlot(idx, input){
   for(const f of files){
     if(e.documentos.length >= DOC_MAX_N){ errores.push(f.name + ' (límite de ' + DOC_MAX_N + ' documentos por estudiante)'); break; }
     const esImg = f.type && f.type.indexOf('image/') === 0;
-    if(!esImg && f.size > DOC_MAX_BYTES){ errores.push(f.name + ' (supera los 2 MB)'); continue; }
+    if(!esImg && f.size > STORAGE_MAX_BYTES){ errores.push(f.name + ' (supera el máximo de 5 MB por archivo)'); continue; }
     try{
       const d = await leerDocumentoB64(f);
       if(d && d.cancelado){ errores.push(f.name + ' (cancelado)'); continue; }
+      const docIdN = 'doc' + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36);
+      const refSt = await subirDocAStorage(d, 'fichas/' + e.id + '/' + sanearNombreStorage(slot) + '-' + sanearNombreStorage(d.nombre));
+      if(refSt && refSt.errorTam){ errores.push(f.name + ' (supera el máximo de 5 MB por archivo)'); continue; }
+      if(refSt && refSt.storage){ e.documentos.push(Object.assign({}, refSt, { id: docIdN, categoria: slot, fecha: hoyISO(), por: yo, origen: 'Plataforma' })); okN++; continue; }
       const dd = await prepararDocB64(d);
-      e.documentos.push(copiaDocNube(dd, { id: 'doc' + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36), categoria: slot, fecha: hoyISO(), por: yo, origen: 'Plataforma' }));
+      e.documentos.push(copiaDocNube(dd, { id: docIdN, categoria: slot, fecha: hoyISO(), por: yo, origen: 'Plataforma' }));
       okN++;
     }catch(err){ errores.push(f.name + ' (no se pudo leer)'); }
   }
@@ -5247,12 +5610,16 @@ async function fichaSubirDocumentos(){
   for(const f of files){
     if(e.documentos.length >= DOC_MAX_N){ errores.push(f.name + ' (límite de ' + DOC_MAX_N + ' documentos por estudiante)'); break; }
     const esImg = f.type && f.type.indexOf('image/') === 0;
-    if(!esImg && f.size > DOC_MAX_BYTES){ errores.push(f.name + ' (supera los 2 MB)'); continue; }
+    if(!esImg && f.size > STORAGE_MAX_BYTES){ errores.push(f.name + ' (supera el máximo de 5 MB por archivo)'); continue; }
     try{
       const d = await leerDocumentoB64(f);
       if(d && d.cancelado){ errores.push(f.name + ' (cancelado)'); continue; }
+      const docIdN = 'doc' + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36);
+      const refSt = await subirDocAStorage(d, 'fichas/' + e.id + '/' + sanearNombreStorage(cat) + '-' + sanearNombreStorage(d.nombre));
+      if(refSt && refSt.errorTam){ errores.push(f.name + ' (supera el máximo de 5 MB por archivo)'); continue; }
+      if(refSt && refSt.storage){ e.documentos.push(Object.assign({}, refSt, { id: docIdN, categoria: cat, fecha: hoyISO(), por: yo, origen: 'Plataforma' })); okN++; continue; }
       const dd = await prepararDocB64(d);
-      e.documentos.push(copiaDocNube(dd, { id: 'doc' + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36), categoria: cat, fecha: hoyISO(), por: yo, origen: 'Plataforma' }));
+      e.documentos.push(copiaDocNube(dd, { id: docIdN, categoria: cat, fecha: hoyISO(), por: yo, origen: 'Plataforma' }));
       okN++;
     }catch(err){ errores.push(f.name + ' (no se pudo leer)'); }
   }
@@ -5321,7 +5688,17 @@ async function fichaGuardarDocsPadres(solId){
   const e = DB.estudiantes.find(x=>x.id===FICHA_ID); const s = CERTSOL[solId]; if(!e || !s) return;
   if(!Array.isArray(e.documentos)) e.documentos = [];
   await cargarAdjuntosSol(solId);
-  (s.adjuntos || []).forEach(a => { if(e.documentos.length < DOC_MAX_N) e.documentos.push(copiaDocNube(a, { id: 'doc' + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36), categoria: s.categoria || 'Otro', fecha: hoyISO(), por: 'Acudiente', origen: 'Padres' })); });
+  /* Fase 0 (2026-12-15): los adjuntos suben primero al bucket (ruta
+     fichas/{id}/…) y la ficha guarda solo la referencia; si Storage no
+     responde —o el archivo supera los 5 MB—, se conserva el b64. */
+  for(const a of (s.adjuntos || [])){
+    if(e.documentos.length >= DOC_MAX_N) break;
+    const extraF = { id: 'doc' + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36), categoria: s.categoria || 'Otro', fecha: hoyISO(), por: 'Acudiente', origen: 'Padres' };
+    let refF = null;
+    if(a && a.b64 && !a.drive) refF = await subirDocAStorage(a, 'fichas/' + e.id + '/' + sanearNombreStorage(extraF.categoria) + '-' + sanearNombreStorage(a.nombre));
+    if(refF && refF.storage) e.documentos.push(Object.assign({}, refF, extraF));
+    else e.documentos.push(copiaDocNube(a, extraF));
+  }
   guardar();
   const okAt = await escribirNubeSeguro('solicitudesCert/' + solId, { estado: 'ATENDIDA', por: (perfilActual() || {}).nombre || '', tsResolucion: Date.now() }, true);
   if(okAt && CERTSOL[solId]){ CERTSOL[solId].estado = 'ATENDIDA'; CERTSOL[solId].tsResolucion = Date.now(); }
@@ -7178,12 +7555,16 @@ async function docsmodSubirVentana(input){
   for(const f of files){
     if(e.documentos.length >= DOC_MAX_N){ errores.push(f.name + ' (límite de ' + DOC_MAX_N + ' documentos por estudiante)'); break; }
     const esImg = f.type && f.type.indexOf('image/') === 0;
-    if(!esImg && f.size > DOC_MAX_BYTES){ errores.push(f.name + ' (supera los 2 MB)'); continue; }
+    if(!esImg && f.size > STORAGE_MAX_BYTES){ errores.push(f.name + ' (supera el máximo de 5 MB por archivo)'); continue; }
     try{
       const d = await leerDocumentoB64(f);
       if(d && d.cancelado){ errores.push(f.name + ' (cancelado)'); continue; }
+      const docIdN = 'doc' + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36);
+      const refSt = await subirDocAStorage(d, 'fichas/' + e.id + '/' + sanearNombreStorage(slot) + '-' + sanearNombreStorage(d.nombre));
+      if(refSt && refSt.errorTam){ errores.push(f.name + ' (supera el máximo de 5 MB por archivo)'); continue; }
+      if(refSt && refSt.storage){ e.documentos.push(Object.assign({}, refSt, { id: docIdN, categoria: slot, fecha: hoyISO(), por: yo, origen: 'Plataforma' })); okN++; continue; }
       const dd = await prepararDocB64(d);
-      e.documentos.push(copiaDocNube(dd, { id: 'doc' + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36), categoria: slot, fecha: hoyISO(), por: yo, origen: 'Plataforma' }));
+      e.documentos.push(copiaDocNube(dd, { id: docIdN, categoria: slot, fecha: hoyISO(), por: yo, origen: 'Plataforma' }));
       okN++;
     }catch(err){ errores.push(f.name + ' (no se pudo leer)'); }
   }

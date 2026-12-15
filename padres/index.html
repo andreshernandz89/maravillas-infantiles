@@ -312,6 +312,25 @@ async function avisoPersonalDoc(resp, estudiante, nArch){
   }catch(e){}
 }
 
+const BUCKET_STG = 'plataforma-cemi.firebasestorage.app';
+/* Documentos que viven en Firebase Storage (Fase 0 de la plataforma,
+   2026-12-15): la consulta publica solo la ruta; el archivo se descarga en
+   el momento de abrirlo, con el token anónimo de esta misma consulta, por
+   la API de Storage. La URL no se guarda en ninguna parte. */
+async function abrirDocStoragePadres(doc){
+  try{
+    const tok = await tokenAnonimoPersonal(); if(!tok) throw new Error('sin token');
+    const url = 'https://firebasestorage.googleapis.com/v0/b/' + BUCKET_STG + '/o/' + encodeURIComponent(doc.storage) + '?alt=media';
+    const r = await fetch(url, { headers: { 'Authorization': 'Bearer ' + tok } });
+    if(!r.ok) throw new Error('HTTP ' + r.status);
+    const blob = await r.blob();
+    const u = URL.createObjectURL(blob);
+    const esWord = (doc.tipo && doc.tipo.indexOf('application/vnd') === 0) || /\.docx?$/i.test(doc.nombre || '');
+    if(esWord){ const a = document.createElement('a'); a.href = u; a.download = doc.nombre || 'documento'; document.body.appendChild(a); a.click(); a.remove(); }
+    else window.open(u, '_blank');
+    setTimeout(() => URL.revokeObjectURL(u), 60000);
+  }catch(e){ alert('No se pudo abrir el documento. Inténtalo de nuevo.'); }
+}
 function normDoc(v){ return String(v||'').toUpperCase().replace(/[^A-Z0-9]/g,''); }
 async function sha256Hex(texto){
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(texto));
@@ -1145,6 +1164,7 @@ function documentosConsultaHTML(d){
 function verDocumentoConsulta(i){
   const d = DATOS_ACTUAL; const doc = d && Array.isArray(d.documentos) ? d.documentos[i] : null; if(!doc) return;
   if(doc.driveUrl || doc.drive){ window.open(doc.driveUrl || ('https://drive.google.com/uc?id=' + doc.drive), '_blank'); return; }
+  if(doc.storage){ abrirDocStoragePadres(doc); return; }
   if(!doc.b64) return;
   try{
     const bin = atob(doc.b64); const arr = new Uint8Array(bin.length);
@@ -1672,12 +1692,13 @@ document.getElementById('doc').addEventListener('keydown', e=>{ if(e.key==='Ente
 <script>
 let DOC_CAL = null;
 fetch('https://plataforma-cemi-default-rtdb.firebaseio.com/consulta2027/docCalendario.json').then(r => r.json()).then(d => {
-  if(d && d.nombre && (d.b64 || d.drive)){ DOC_CAL = d; document.getElementById('doc-cal-nombre').textContent = d.nombre; document.getElementById('doc-cal-card').style.display = ''; }
+  if(d && d.nombre && (d.b64 || d.drive || d.storage)){ DOC_CAL = d; document.getElementById('doc-cal-nombre').textContent = d.nombre; document.getElementById('doc-cal-card').style.display = ''; }
 }).catch(()=>{});
 const detVisible = d => /^importado del documento/i.test(String(d || '').trim()) ? '' : (d || '');
 function verDocCalendario(){
   if(!DOC_CAL) return;
   if(DOC_CAL.driveUrl || DOC_CAL.drive){ window.open(DOC_CAL.driveUrl || ('https://drive.google.com/uc?id=' + DOC_CAL.drive), '_blank'); return; }
+  if(DOC_CAL.storage){ abrirDocStoragePadres(DOC_CAL); return; }
   try{
     const bin = atob(DOC_CAL.b64); const arr = new Uint8Array(bin.length);
     for(let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
