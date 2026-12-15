@@ -1291,7 +1291,7 @@ function sembrarPerfilesBase(){
   if(!Array.isArray(DB.perfilesEliminados)) DB.perfilesEliminados = [];
   PERFILES_BASE.forEach(b=>{ if(!DB.perfilesEliminados.includes(b.id) && !DB.perfiles.some(p=>p.id===b.id)) DB.perfiles.push(JSON.parse(JSON.stringify(b))); });
 }
-function guardarNube(){ if(!FB_DB || !NUBE_LISTA) return; const datos = dbParaNube(); const cambios = {}; const enviados = []; const bloqueadas = []; CLAVES_NUBE.forEach(k=>{ const h = hashDe(datos[k]); if(hashNube[k] !== h){ const bl = candadoEvaluar(k, datos[k]); if(bl) bloqueadas.push([k, bl]); else { cambios[k] = datos[k]; enviados.push([k, h]); } } }); registrarCandado(bloqueadas); if(!enviados.length) return; ultimoEnvioNube = Date.now(); subirCambiosNube(cambios, enviados); }
+function guardarNube(){ if(!FB_DB || !NUBE_LISTA) return; const datos = dbParaNube(); const cambios = {}; const enviados = []; const bloqueadas = []; CLAVES_NUBE.forEach(k=>{ if(typeof NUBE_CLAVES_RECIBIDAS !== 'undefined' && !NUBE_CLAVES_RECIBIDAS[k]) return; const h = hashDe(datos[k]); if(hashNube[k] !== h){ const bl = candadoEvaluar(k, datos[k]); if(bl) bloqueadas.push([k, bl]); else { cambios[k] = datos[k]; enviados.push([k, h]); } } }); registrarCandado(bloqueadas); if(!enviados.length) return; ultimoEnvioNube = Date.now(); subirCambiosNube(cambios, enviados); }
 /* Subida de las claves cambiadas (2026-12-15): primero el update()
    del SDK con tope de 8 s; si no confirma, el MISMO objeto por REST
    (PATCH al nodo de datos = la misma semántica del update()). Los
@@ -4266,7 +4266,7 @@ function marcarClaveRecibida(clave){
   if(NUBE_CLAVES_RECIBIDAS[clave]) return;
   NUBE_CLAVES_RECIBIDAS[clave] = true;
   if(clave === 'perfiles' && _resPerfilesNube){ _resPerfilesNube(true); _resPerfilesNube = null; }
-  if(!NUBE_RONDA_COMPLETA && CLAVES_NUBE.every(k => NUBE_CLAVES_RECIBIDAS[k])){
+  if(!NUBE_RONDA_COMPLETA && CLAVES_NUBE.every(k => CLAVES_DIFERIDAS.indexOf(k) >= 0 || NUBE_CLAVES_RECIBIDAS[k])){
     NUBE_RONDA_COMPLETA = true; NUBE_LISTA = true;
     if(_resRondaNube){ _resRondaNube(true); _resRondaNube = null; }
     postAplicarNube();
@@ -4311,13 +4311,30 @@ function aplicarClaveNube(clave, valor){
   marcarClaveRecibida(clave);
   if(!enPrimeraRonda){ postAplicarNube(); repintarTrasClaveNube(clave); }
 }
+/* Carga por oleadas (2026-12-15, idea de Andres: que la página no cargue
+   todo de un golpe): las claves de módulos que el Panel no necesita para
+   abrir se suscriben en una segunda oleada (a los 12 s de entrar o apenas
+   se abre su pestaña), para que el ingreso y la primera pantalla sean
+   livianos. La primera ronda —la que enciende NUBE_LISTA— solo espera la
+   oleada 1, y guardarNube nunca sube una clave que aún no llegó. */
+const CLAVES_DIFERIDAS = ['perfilesEliminados','nomina','facturacion','planeadores','tareas'];
+let ESCUCHA_DIFERIDAS = false, TIMER_DIFERIDAS = null;
+function iniciarClavesDiferidas(){
+  if(ESCUCHA_DIFERIDAS || !FB_DB) return; ESCUCHA_DIFERIDAS = true;
+  if(TIMER_DIFERIDAS){ clearTimeout(TIMER_DIFERIDAS); TIMER_DIFERIDAS = null; }
+  CLAVES_DIFERIDAS.forEach(clave => {
+    FB_DB.ref(NODO_DB + '/' + clave).on('value', snap => { aplicarClaveNube(clave, snap.val()); }, err => { console.warn('Sin sincronización en vivo para \u00ab' + clave + '\u00bb:', err && err.message); marcarClaveRecibida(clave); });
+  });
+}
 function escucharNube(){
   if(!FB_DB || NUBE_ESCUCHANDO) return; NUBE_ESCUCHANDO = true;
   capturarHashLocalInicial();
   promesaPerfilesNube(); promesaRondaNube();
   CLAVES_NUBE.forEach(clave => {
+    if(CLAVES_DIFERIDAS.indexOf(clave) >= 0) return;
     FB_DB.ref(NODO_DB + '/' + clave).on('value', snap => { aplicarClaveNube(clave, snap.val()); }, err => { console.warn('Sin sincronización en vivo para «' + clave + '»:', err && err.message); marcarClaveRecibida(clave); });
   });
+  TIMER_DIFERIDAS = setTimeout(iniciarClavesDiferidas, 12000);
   FB_DB.ref(NODO_DB + '/demo').on('value', snap => { const v = !!snap.val(); if(DB.demo !== v){ DB.demo = v; if(typeof actualizarBannerDemo === 'function') actualizarBannerDemo(); } });
 }
 function restablecerClavePerfil(id){ const p = perfiles().find(x=>x.id===id); if(!p) return; alert('La contraseña de ' + p.nombre + ' solo la puede cambiar ella misma en «Mi perfil». Si la olvidó y no puede entrar, avísame por el chat y se la restablezco desde la consola.'); }
@@ -4740,6 +4757,7 @@ $('gate-user').addEventListener('keydown', e=>{ if(e.key==='Enter') entrar(); })
 
 /* ================= NAVEGACIÓN ================= */
 function verTab(tab){
+  if(typeof iniciarClavesDiferidas === 'function' && (tab === 'perfiles' || tab === 'nomina' || tab === 'facturacion' || tab === 'planeador' || tab === 'tareas')) iniciarClavesDiferidas();
   if(tab !== 'transacciones' && typeof TX_TIMER !== 'undefined' && TX_TIMER){ clearInterval(TX_TIMER); TX_TIMER = null; TX_ACTIVA = false; }
   if(tab!=='miperfil' && !perfilCompleto(perfilActual())){ verTab('miperfil'); return; }
   const pa = $('print-area'); if(pa) pa.innerHTML = '';
@@ -8496,7 +8514,22 @@ function imprimirActaObservador(){
 let PERFIL_SEL = null;
 function verPerfilDetalle(id){ PERFIL_SEL = (PERFIL_SEL === id ? null : id); renderPerfiles(); }
 function puedeVerSalario(){ const v = perfilActual(); return !!(v && (v.rol==='owner' || v.rol==='admin')); }
+/* Las contraseñas visibles del dueño ya NO se leen durante el ingreso
+   (2026-12-15): solo las usa la pestaña Perfiles. Se cargan en segundo
+   plano tras entrar y al abrir esa pestaña, lo primero que ocurra. */
+let CLAVES_OWNER_CARGADAS = false, CLAVES_OWNER_CARGANDO = false;
+async function cargarClavesOwner(){
+  if(CLAVES_OWNER_CARGADAS || CLAVES_OWNER_CARGANDO || !FB_DB) return;
+  const p = (typeof perfilActual === 'function') ? perfilActual() : null;
+  if(!p || p.rol !== 'owner') return;
+  CLAVES_OWNER_CARGANDO = true;
+  try{ const cv = await conTopeIngreso(FB_DB.ref('clavesVisibles').once('value'), 15000); if(cv && cv !== '__TOPE__') CLAVES_VIS = cv.val() || {}; }catch(e){}
+  try{ const cp = await conTopeIngreso(FB_DB.ref('clavesPendientes').once('value'), 15000); if(cp && cp !== '__TOPE__') CLAVES_PEND = cp.val() || {}; }catch(e){}
+  CLAVES_OWNER_CARGANDO = false; CLAVES_OWNER_CARGADAS = true;
+  const sec = $('tab-perfiles'); if(sec && !sec.classList.contains('hidden')) renderPerfiles();
+}
 function renderPerfiles(){
+  if(typeof cargarClavesOwner === 'function') cargarClavesOwner();
   const cont = $('lista-perfiles'); if(!cont) return;
   const viewer = perfilActual();
   const gestionaPerfiles = esOwner() || (viewer && viewer.rol==='admin');
@@ -8781,19 +8814,21 @@ if(FB_AUTH){
       sessionStorage.setItem('bol_auth','1'); sessionStorage.setItem('bol_perfil', simValida ? simId : p.id);
       if(!sessionStorage.getItem('bol_login_ts')) sessionStorage.setItem('bol_login_ts', String(Date.now()));
       /* NUBE_LISTA la enciende la sincronización por claves al completar la primera ronda. */
-      try{ await conTopeIngreso(FB_DB.ref('uidPorPerfil/' + p.id).set(user.uid), 10000); }catch(e){}
-      try{ await conTopeIngreso(FB_DB.ref('usuarioPorUid/' + user.uid).set(p.usuario || ''), 10000); }catch(e){}
+      /* Registro de ingreso SIN bloquear la entrada (2026-12-15): son datos
+         de control; se escriben en segundo plano con su propio tope. */
+      conTopeIngreso(FB_DB.ref('uidPorPerfil/' + p.id).set(user.uid), 10000).catch(() => {});
+      conTopeIngreso(FB_DB.ref('usuarioPorUid/' + user.uid).set(p.usuario || ''), 10000).catch(() => {});
       if(!p.info) p.info = {};
       if(!p.info.correo && p.email) p.info.correo = p.email;
       let claveEfectiva = window._ultimaClave || null;
       try{
-        const pend = await conTopeIngreso(FB_DB.ref('pendientes/' + user.uid).once('value'), 15000);
+        const pend = await conTopeIngreso(FB_DB.ref('pendientes/' + user.uid).once('value'), 8000);
         const pv = (pend && pend !== '__TOPE__') ? pend.val() : null;
         if(pv && pv.clave){ try{ await user.updatePassword(pv.clave); claveEfectiva = pv.clave; }catch(e){ console.error(e); } try{ await FB_DB.ref('pendientes/' + user.uid).remove(); }catch(e){} try{ await FB_DB.ref('clavesPendientes/' + p.id).remove(); delete CLAVES_PEND[p.id]; }catch(e){} }
       }catch(e){ console.error(e); }
       if(claveEfectiva){ try{ await FB_DB.ref('clavesVisibles/' + p.id).set(claveEfectiva); }catch(e){} }
       window._ultimaClave = null;
-      if(p.rol === 'owner'){ try{ const cv = await conTopeIngreso(FB_DB.ref('clavesVisibles').once('value'), 15000); CLAVES_VIS = (cv && cv !== '__TOPE__') ? (cv.val() || {}) : {}; }catch(e){} try{ const cp = await conTopeIngreso(FB_DB.ref('clavesPendientes').once('value'), 15000); CLAVES_PEND = (cp && cp !== '__TOPE__') ? (cp.val() || {}) : {}; }catch(e){} }
+      if(p.rol === 'owner'){ setTimeout(() => { if(typeof cargarClavesOwner === 'function') cargarClavesOwner(); }, 4000); }
       guardar();
       programarMatriCert();
       mostrarApp();
