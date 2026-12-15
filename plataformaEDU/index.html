@@ -2763,42 +2763,56 @@ async function migrarDocumentosADrive(){
     for(const mid of Object.keys(MATRI || {})){
       const m = MATRI[mid]; const docs = m && Array.isArray(m.documentos) ? m.documentos : [];
       const ctxM = ctxDrive(2027, nombreMatriculaDe(m));
-      let cambio = false;
       for(let i = 0; i < docs.length; i++){
         const d = docs[i];
         if(docB64Pendiente(d)){
           if(!presupuesto()){ pendientes++; continue; }
           const dd = await subirDocADrive(d, ctxM);
-          if(dd && dd.drive){ docs[i] = dd; cambio = true; n++; await duerme(120); } else pendientes++;
+          if(dd && dd.drive){
+            /* Escritura SOLO del índice convertido, verificada contra el registro
+               VIVO: esta pasada trabaja con la foto de MATRI de cuando empezó y
+               reescribir el arreglo completo revertía documentos que la
+               secretaría hubiera aceptado mientras tanto (causa del «guardado
+               que al recargar volvía a pendiente», 2026-12-14). */
+            const mVivo = MATRI[mid]; const dVivo = mVivo && Array.isArray(mVivo.documentos) ? mVivo.documentos[i] : null;
+            if(dVivo && docB64Pendiente(dVivo) && (dVivo.nombre || '') === (d.nombre || '')){
+              try{ await conTope(FB_DB.ref('matriculas2027/' + mid).update({ ['documentos/' + i]: dd })); mVivo.documentos[i] = dd; n++; await duerme(120); }
+              catch(e){ pendientes++; }
+            } else n++;
+          } else pendientes++;
         }
       }
-      if(cambio){ try{ await conTope(FB_DB.ref('matriculas2027/' + mid).update({ documentos: docs })); }catch(e){} }
     }
     for(const sid of Object.keys(CERTSOL || {})){
       const s = CERTSOL[sid]; if(!s) continue;
       if(MIGRA_CATS_FIRMA.indexOf(s.categoria || '') >= 0) continue;
       const ctxS = ctxDrive(new Date(s.ts || Date.now()).getFullYear(), s.estudiante || '');
-      const cambios = {};
       if(Array.isArray(s.adjuntos)){
-        let cambio = false;
         for(let i = 0; i < s.adjuntos.length; i++){
           const a = s.adjuntos[i];
           if(docB64Pendiente(a)){
             if(!presupuesto()){ pendientes++; continue; }
             const dd = await subirDocADrive(a, ctxS);
-            if(dd && dd.drive){ s.adjuntos[i] = dd; cambio = true; n++; await duerme(120); } else pendientes++;
+            if(dd && dd.drive){
+              /* Por índice y contra el registro VIVO (misma razón que en
+                 matrículas): jamás reescribir el arreglo completo de adjuntos
+                 desde una foto vieja de CERTSOL. */
+              const sVivo = CERTSOL[sid]; const aVivo = sVivo && Array.isArray(sVivo.adjuntos) ? sVivo.adjuntos[i] : null;
+              if(aVivo && docB64Pendiente(aVivo) && (aVivo.nombre || '') === (a.nombre || '')){
+                try{ await conTope(FB_DB.ref('solicitudesCert/' + sid).update({ ['adjuntos/' + i]: dd })); sVivo.adjuntos[i] = dd; n++; await duerme(120); }
+                catch(e){ pendientes++; }
+              } else n++;
+            } else pendientes++;
           }
         }
-        if(cambio) cambios.adjuntos = s.adjuntos;
       }
       if(docB64Pendiente(s.comprobante)){
         if(!presupuesto()){ pendientes++; }
         else{
           const dd = await subirDocADrive(s.comprobante, ctxS);
-          if(dd && dd.drive){ s.comprobante = dd; cambios.comprobante = dd; n++; await duerme(120); } else pendientes++;
+          if(dd && dd.drive){ s.comprobante = dd; try{ await conTope(FB_DB.ref('solicitudesCert/' + sid).update({ comprobante: dd })); n++; await duerme(120); }catch(e){} } else pendientes++;
         }
       }
-      if(Object.keys(cambios).length){ try{ await conTope(FB_DB.ref('solicitudesCert/' + sid).update(cambios)); }catch(e){} }
     }
     try{
       const snap = await conTope(FB_DB.ref('consulta2027/docCalendario').once('value'));
@@ -2830,20 +2844,29 @@ async function migrarDocumentosADrive(){
     for(const mid of Object.keys(MATRI || {})){
       const m = MATRI[mid]; if(!m) continue;
       const ctxM = ctxDrive(2027, nombreMatriculaDe(m));
-      let cambio = false;
-      for(const d of (m.documentos || [])) if(await intentarMover(d, ctxM)) cambio = true;
-      if(cambio){ try{ await conTope(FB_DB.ref('matriculas2027/' + mid).update({ documentos: m.documentos })); }catch(e){} }
+      const docsM = Array.isArray(m.documentos) ? m.documentos : [];
+      for(let i = 0; i < docsM.length; i++){
+        const d = docsM[i];
+        if(await intentarMover(d, ctxM)){
+          /* Solo el índice movido, contra el registro vivo (no el arreglo entero). */
+          const mVivo = MATRI[mid]; const dVivo = mVivo && Array.isArray(mVivo.documentos) ? mVivo.documentos[i] : null;
+          if(dVivo && dVivo.drive === d.drive){ try{ await conTope(FB_DB.ref('matriculas2027/' + mid).update({ ['documentos/' + i]: Object.assign({}, dVivo, { driveRuta: d.driveRuta }) })); dVivo.driveRuta = d.driveRuta; }catch(e){} }
+        }
+      }
     }
     for(const sid of Object.keys(CERTSOL || {})){
       const s = CERTSOL[sid]; if(!s) continue;
       if(MIGRA_CATS_FIRMA.indexOf(s.categoria || '') >= 0) continue;
       const ctxS = ctxDrive(new Date(s.ts || Date.now()).getFullYear(), s.estudiante || '');
-      const cambios = {};
-      let cambioA = false;
-      for(const a of (s.adjuntos || [])) if(await intentarMover(a, ctxS)) cambioA = true;
-      if(cambioA) cambios.adjuntos = s.adjuntos;
-      if(s.comprobante && await intentarMover(s.comprobante, ctxS)) cambios.comprobante = s.comprobante;
-      if(Object.keys(cambios).length){ try{ await conTope(FB_DB.ref('solicitudesCert/' + sid).update(cambios)); }catch(e){} }
+      const adjs = Array.isArray(s.adjuntos) ? s.adjuntos : [];
+      for(let i = 0; i < adjs.length; i++){
+        const a = adjs[i];
+        if(await intentarMover(a, ctxS)){
+          const sVivo = CERTSOL[sid]; const aVivo = sVivo && Array.isArray(sVivo.adjuntos) ? sVivo.adjuntos[i] : null;
+          if(aVivo && aVivo.drive === a.drive){ try{ await conTope(FB_DB.ref('solicitudesCert/' + sid).update({ ['adjuntos/' + i]: Object.assign({}, aVivo, { driveRuta: a.driveRuta }) })); aVivo.driveRuta = a.driveRuta; }catch(e){} }
+        }
+      }
+      if(s.comprobante && await intentarMover(s.comprobante, ctxS)){ try{ await conTope(FB_DB.ref('solicitudesCert/' + sid).update({ comprobante: s.comprobante })); }catch(e){} }
     }
     try{
       const snap2 = await conTope(FB_DB.ref('consulta2027/docCalendario').once('value'));
@@ -3429,24 +3452,28 @@ async function matriGuardarDocsPadres(mid, solId){
   window.__matriGuardando = true;
   const yo = (perfilActual() || {}).nombre || '';
   const ahora = Date.now();
-  /* Aviso de progreso (2026-12-14): mientras se acepta la solicitud, la página muestra
-     qué está haciendo y el aviso se quita SIEMPRE al terminar (éxito o error). Cada
-     espera larga tiene tiempo máximo: la pantalla nunca queda «actualizando» en
-     silencio, que fue lo que pasó al aceptar los documentos de Maximiliano. */
+  /* Aviso de progreso (2026-12-14): se quita SIEMPRE al terminar (éxito o error) y un
+     vigilante solo cambia el texto si la nube tarda; nunca da la operación por
+     terminada por su cuenta. */
   const prog = document.createElement('div');
   prog.style.cssText = 'position:fixed;left:50%;bottom:22px;transform:translateX(-50%);z-index:9999;background:#1c2b4a;color:#fff;padding:12px 18px;border-radius:10px;box-shadow:0 6px 24px rgba(0,0,0,.35);font-size:14px;max-width:92vw;text-align:center';
   prog.textContent = '⏳ Guardando los documentos en la matrícula… no cierres esta ventana.';
   document.body.appendChild(prog);
   const ponProgreso = t => { try{ prog.textContent = t; }catch(e){} };
   const quitaProgreso = () => { try{ prog.remove(); }catch(e){} window.__matriGuardando = false; };
-  const conTope = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('La nube tardó demasiado en responder.')), ms || 30000))]);
+  /* Las escrituras se esperan con su promesa REAL (el acuse del servidor) y si la
+     promesa rechaza se reporta el error real. La versión anterior las «abandonaba»
+     con Promise.race a los 20-30 s y luego «verificaba» con .once('value'), que en
+     el SDK web lee la caché optimista del propio equipo: ahí la escritura ya se ve
+     aunque el servidor nunca la haya recibido, así que la verificación pasaba en
+     falso y al recargar todo volvía a estar pendiente (la cola de escrituras del
+     SDK web vive en memoria y muere con la pestaña). Tampoco se reescriben ya los
+     arreglos completos de documentos/docsEnvios: se agrega SOLO lo nuevo, por su
+     índice, para que ninguna otra pasada (p. ej. la migración a Drive) pueda
+     revertir el arreglo entero con una copia vieja. */
+  const conVigilante = (p, txt) => { let n = 0; const iv = setInterval(() => { n++; ponProgreso(txt + ' (la nube está tardando: ' + (n * 15) + ' s…)'); }, 15000); return Promise.resolve(p).then(v => { clearInterval(iv); return v; }, e => { clearInterval(iv); throw e; }); };
   try{
-    /* Los adjuntos que aún vivan como b64 se suben primero a Drive (cuando el puente existe):
-       lo que se guarda en la matrícula queda como enlaces livianos y la escritura a Firebase
-       ya no carga con el peso de los archivos (esa era una causa de fallo silencioso).
-       Cada subida tiene tiempo máximo de 45 s: si Drive no responde, el archivo queda con
-       su respaldo b64 y la migración automática lo sube después; nunca se cuelga.
-       Sin duplicados: el mismo archivo (nombre + tamaño) no se sube ni se guarda dos
+    /* Sin duplicados: el mismo archivo (nombre + tamaño) no se sube ni se guarda dos
        veces, ni dentro de este envío ni si ya estaba en la matrícula; así, reintentar
        después de un fallo no duplica documentos. */
     const claveDoc = a => ((a && a.nombre) || '') + '|' + (((a && a.tam) || (a && a.b64 ? a.b64.length : 0)));
@@ -3462,6 +3489,8 @@ async function matriGuardarDocsPadres(mid, solId){
       adjuntos.push(a);
     }
     if(typeof subirDocADrive === 'function'){
+      /* Solo CEMI (donde existe el puente): los adjuntos que aún vivan como b64 se
+         suben primero a Drive y la matrícula guarda enlaces livianos. */
       const ctxM = (typeof ctxDrive === 'function') ? ctxDrive(2027, (typeof nombreMatriculaDe === 'function' ? nombreMatriculaDe(m) : '')) : null;
       const subidos = [];
       const totalSubir = adjuntos.filter(a => a && a.b64 && !a.drive).length;
@@ -3471,10 +3500,22 @@ async function matriGuardarDocsPadres(mid, solId){
         else subidos.push(a);
       }
       adjuntos = subidos;
+      /* Si Drive no confirmó algún archivo, NO se escribe su b64 en la matrícula
+         (ese payload pesado era el que hacía estallar la escritura) ni se marca el
+         envío: queda PENDIENTE, se avisa con la causa y el archivo original sigue
+         en el envío del acudiente, así que no se pierde nada. */
+      const sinDrive = adjuntos.filter(a => a && a.b64 && !a.drive);
+      if(sinDrive.length){
+        quitaProgreso();
+        alert('No se guardó nada: ' + sinDrive.length + ' archivo(s) (' + sinDrive.map(a => a.nombre || 'archivo').join(', ') + ') no se pudieron subir a Drive y quedaron sin confirmar.\n\nEl envío sigue PENDIENTE y el archivo original sigue guardado en el envío del acudiente: revisa la conexión e inténtalo de nuevo.');
+        renderMatriculas();
+        return;
+      }
     }
-    const quedaronB64 = (typeof subirDocADrive === 'function') ? adjuntos.filter(a => a && a.b64 && !a.drive).length : 0;
-    if(!Array.isArray(m.documentos)) m.documentos = [];
-    adjuntos.forEach(a => { if(m.documentos.length < DOC_MAX_N) m.documentos.push(copiaDocNube(a, { id: 'doc' + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36), categoria: s.categoria || 'Otro', fecha: hoyISO(), por: 'Acudiente', origen: 'Padres' })); });
+    /* Lo nuevo se arma en variables locales: el estado en pantalla SOLO se toca
+       cuando el servidor confirma la escritura. */
+    const docsBase = Array.isArray(m.documentos) ? m.documentos.length : Object.keys(m.documentos || {}).length;
+    const nuevosDocs = adjuntos.slice(0, Math.max(0, DOC_MAX_N - docsBase)).map(a => copiaDocNube(a, { id: 'doc' + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36), categoria: s.categoria || 'Otro', fecha: hoyISO(), por: 'Acudiente', origen: 'Padres' }));
     /* Duplicados: el acudiente a veces envía los mismos documentos varias veces. Quedan
        atendidos TODOS los envíos PENDIENTES del mismo estudiante y la misma categoría,
        no solo el que se abrió: si no, los demás «reviven» como pendientes al recargar. */
@@ -3482,41 +3523,42 @@ async function matriGuardarDocsPadres(mid, solId){
     const catS = s.categoria || 'Documentos';
     const duplicados = Object.keys(CERTSOL || {}).map(id => Object.assign({ id: id }, CERTSOL[id]))
       .filter(x => x.id !== solId && x.tipoSolicitud === 'DOCUMENTO' && x.estado === 'PENDIENTE' && docN && normDocMatricula(x.docNumero || '') === docN && (x.categoria || 'Documentos') === catS);
-    if(!Array.isArray(m.docsEnvios)) m.docsEnvios = [];
-    const registrarEntrada = (tsEnvio, catEnvio, archivosEnvio) => {
-      const entrada = { ts: tsEnvio || ahora, estado: 'ATENDIDA', tsResolucion: ahora, categoria: catEnvio || 'Documentos', archivos: archivosEnvio || [] };
-      m.docsEnvios = m.docsEnvios.filter(x => (x.ts || 0) !== entrada.ts); m.docsEnvios.push(entrada);
-    };
-    registrarEntrada(s.ts, catS, adjuntos.map(a => a.nombre || 'archivo'));
-    duplicados.forEach(x => registrarEntrada(x.ts, x.categoria || 'Documentos', (x.adjuntos || []).map(a => a.nombre || 'archivo')));
-    /* Escrituras SIN catch vacío y CON tiempo máximo: si alguna falla o la nube no
-       responde, se avisa y NO se muestra el éxito (antes un await colgado dejaba la
-       página «actualizando» para siempre). */
-    ponProgreso('⏳ Guardando en la matrícula…');
-    try{ await conTope(FB_DB.ref('matriculas2027/' + mid).update({ documentos: m.documentos, docsEnvios: m.docsEnvios }), 30000); }
-    catch(err){
-      /* La escritura pudo llegar aunque la confirmación no: se verifica antes de alarmar. */
-      let llego = false;
-      try{ const sv0 = await conTope(FB_DB.ref('matriculas2027/' + mid + '/docsEnvios').once('value'), 15000); const dv = sv0 ? sv0.val() : null; if(Array.isArray(dv) && dv.some(x => x && x.ts === (s.ts || ahora) && x.tsResolucion === ahora)) llego = true; }catch(eV0){}
-      if(!llego){ quitaProgreso(); alert('No se pudieron guardar los documentos en la matrícula: la nube no respondió.\n\nEl envío sigue pendiente; revisa tu conexión e inténtalo de nuevo (los documentos no se duplican).'); renderMatriculas(); return; }
+    const envBase = Array.isArray(m.docsEnvios) ? m.docsEnvios.length : Object.keys(m.docsEnvios || {}).length;
+    const tsYa = {};
+    (Array.isArray(m.docsEnvios) ? m.docsEnvios : []).forEach(x => { if(x && x.ts) tsYa[x.ts] = true; });
+    const nuevasEntradas = [];
+    const anota = (tsEnvio, catEnvio, archivosEnvio) => { const t = tsEnvio || ahora; if(tsYa[t]) return; tsYa[t] = true; nuevasEntradas.push({ ts: t, estado: 'ATENDIDA', tsResolucion: ahora, categoria: catEnvio || 'Documentos', archivos: archivosEnvio || [] }); };
+    anota(s.ts, catS, adjuntos.map(a => a.nombre || 'archivo'));
+    duplicados.forEach(x => anota(x.ts, x.categoria || 'Documentos', (x.adjuntos || []).map(a => a.nombre || 'archivo')));
+    /* UNA actualización multipath con SOLO lo nuevo (documentos/{índice} y
+       docsEnvios/{índice}), esperada con su acuse real. */
+    const cambios = {};
+    nuevosDocs.forEach((d, i) => { cambios['documentos/' + (docsBase + i)] = d; });
+    nuevasEntradas.forEach((e2, i) => { cambios['docsEnvios/' + (envBase + i)] = e2; });
+    if(Object.keys(cambios).length){
+      ponProgreso('⏳ Guardando en la matrícula…');
+      try{ await conVigilante(FB_DB.ref('matriculas2027/' + mid).update(cambios), '⏳ Guardando en la matrícula…'); }
+      catch(err){ quitaProgreso(); alert('No se pudieron guardar los documentos en la matrícula: ' + ((err && err.message) || err) + '\n\nEl envío sigue pendiente; revisa tu conexión e inténtalo de nuevo (los documentos no se duplican).'); renderMatriculas(); return; }
+      /* Confirmado por el servidor: ahora sí se refleja en el estado local. */
+      if(!Array.isArray(m.documentos)) m.documentos = [];
+      nuevosDocs.forEach(d => m.documentos.push(d));
+      if(!Array.isArray(m.docsEnvios)) m.docsEnvios = [];
+      nuevasEntradas.forEach(e2 => { m.docsEnvios = m.docsEnvios.filter(x => (x.ts || 0) !== e2.ts); m.docsEnvios.push(e2); });
     }
+    /* Marcar el envío abierto y sus duplicados: actualización mínima por clave
+       (estado/por/tsResolucion), esperada con su acuse real; los fallos se
+       reportan con su causa, jamás en silencio. */
     const idsMarcar = [solId].concat(duplicados.map(x => x.id));
     const fallos = [];
     for(const idSol of idsMarcar){
-      try{ await conTope(FB_DB.ref('solicitudesCert/' + idSol).update({ estado: 'ATENDIDA', por: yo, tsResolucion: ahora }), 20000); if(CERTSOL[idSol]){ CERTSOL[idSol].estado = 'ATENDIDA'; CERTSOL[idSol].tsResolucion = ahora; } }
-      catch(err){ fallos.push(idSol); }
+      try{ await conVigilante(FB_DB.ref('solicitudesCert/' + idSol).update({ estado: 'ATENDIDA', por: yo, tsResolucion: ahora }), '⏳ Marcando el envío como atendido…'); if(CERTSOL[idSol]){ CERTSOL[idSol].estado = 'ATENDIDA'; CERTSOL[idSol].tsResolucion = ahora; } }
+      catch(err){ fallos.push(idSol + ' (' + ((err && err.message) || err) + ')'); }
     }
-    if(fallos.length){ quitaProgreso(); alert('Los documentos SÍ quedaron guardados en la matrícula, pero el envío NO quedó marcado como atendido (' + fallos.length + ' registro(s) sin confirmar). Al recargar puede volver a aparecer como pendiente: dale de nuevo «Guardar en la matrícula» (los documentos no se duplican).'); renderMatriculas(); return; }
-    /* Verificación: se relee el envío en la nube; si no consta ATENDIDA, se avisa en vez de celebrar. */
-    try{
-      const snapV = await conTope(FB_DB.ref('solicitudesCert/' + solId).once('value'), 20000);
-      const vV = snapV ? snapV.val() : null;
-      if(!vV || vV.estado !== 'ATENDIDA'){ quitaProgreso(); alert('OJO: guardé los documentos, pero al verificar en la nube el envío NO aparece como atendido. Al recargar puede verse pendiente otra vez: dale de nuevo «Guardar en la matrícula».'); renderMatriculas(); return; }
-    }catch(err){ /* sin verificación posible: las escrituras ya confirmaron una a una */ }
+    if(fallos.length){ quitaProgreso(); alert('Los documentos SÍ quedaron guardados en la matrícula, pero estos envíos NO se pudieron marcar como atendidos: ' + fallos.join(', ') + '.\n\nAl recargar pueden volver a aparecer como pendientes: dale de nuevo «Guardar en la matrícula» (los documentos no se duplican).'); renderMatriculas(); return; }
     sincronizarProceso2027();
     quitaProgreso();
     renderMatriculas();
-    alert('Documentos guardados en la matrícula. Cuando crees el estudiante, pasarán a su ficha.' + (quedaronB64 ? '\n\nOJO: ' + quedaronB64 + ' archivo(s) no alcanzaron a subir a Drive y quedaron guardados dentro de la plataforma; la migración automática los sube sola en unos minutos.' : ''));
+    alert('Documentos guardados en la matrícula. Cuando crees el estudiante, pasarán a su ficha.');
   }catch(errGen){
     quitaProgreso();
     alert('⚠ Ocurrió un error guardando los documentos: ' + ((errGen && errGen.message) || errGen) + '\nRecarga la página y verifica si quedaron guardados antes de intentarlo de nuevo.');
