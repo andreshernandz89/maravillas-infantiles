@@ -2472,6 +2472,64 @@ function matriEnviosDocsDe(m){
   return Object.keys(porTs).map(k => porTs[k]).sort((a, b) => a.ts - b.ts)
     .map(x => (x.estado === 'ATENDIDA' && !catsGuardadas[x.categoria || ''] && (x.categoria || '') !== 'Autorización de uso de imagen (firmada)' && (x.categoria || '') !== 'Contrato de matrícula (firmado)' ? Object.assign({}, x, { estado: 'RETIRADO' }) : x));
 }
+/* AUTO-GUARDADO DE FIRMAS (orden de Andres, 2026-12-15): si una firma (autorización de
+   imagen o contrato) quedó ATENDIDA en el buzón pero su archivo nunca se guardó en los
+   documentos del estudiante, la plataforma lo copia sola al sincronizar las matrículas:
+   a la FICHA si el estudiante ya existe (es lo que el padre ve en su perfil) o a la
+   MATRÍCULA si aún es aspirante. Sin esto, el contrato de Alessandro Mendoza quedó
+   «atendido» sin guardarse y el padre no lo veía en sus documentos. */
+const FIRMAS_CATS_AUTO = ['Autorización de uso de imagen (firmada)', 'Contrato de matrícula (firmado)'];
+async function matriAutoGuardarFirmas(m){
+  try{
+    const docN = normDocMatricula((m.estudiante || {}).docNumero || ''); if(!docN) return false;
+    const guardados = {}; matriDocsTodosDe(m).forEach(d => { guardados[d.categoria || ''] = true; });
+    let cambio = false;
+    for(const cat of FIRMAS_CATS_AUTO){
+      if(guardados[cat]) continue;
+      const sol = Object.keys(CERTSOL || {}).map(id => Object.assign({ id: id }, CERTSOL[id]))
+        .filter(x => x.tipoSolicitud === 'DOCUMENTO' && x.estado === 'ATENDIDA' && (x.categoria || '') === cat && normDocMatricula(x.docNumero || '') === docN)
+        .sort((a, b) => (b.ts || 0) - (a.ts || 0))[0];
+      if(!sol) continue;
+      await cargarAdjuntosSol(sol.id);
+      const adj = (Array.isArray(sol.adjuntos) ? sol.adjuntos : []).filter(a => !!a);
+      if(!adj.length) continue;
+      const est = (typeof DB !== 'undefined' && Array.isArray(DB.estudiantes)) ? DB.estudiantes.find(x => x.datos && normDocMatricula(x.datos.docNumero || '') === docN) : null;
+      if(est){
+        if(!Array.isArray(est.documentos)) est.documentos = [];
+        for(const a of adj){
+          if(est.documentos.length >= DOC_MAX_N) break;
+          const extraF = { id: 'doc' + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36), categoria: cat, fecha: hoyISO(), por: 'Acudiente', origen: 'Padres' };
+          let refF = null;
+          if(a && a.b64 && !a.drive) refF = await subirDocAStorage(a, 'fichas/' + est.id + '/' + sanearNombreStorage(cat) + '-' + sanearNombreStorage(a.nombre));
+          if(refF && refF.storage) est.documentos.push(Object.assign({}, refF, extraF));
+          else est.documentos.push(copiaDocNube(a, extraF));
+        }
+        cambio = true;
+      } else {
+        if(!Array.isArray(m.documentos)) m.documentos = [];
+        const base = m.documentos.length; const cambiosM = {}; const nuevosM = [];
+        for(const a of adj){
+          if(base + nuevosM.length >= DOC_MAX_N) break;
+          const extraDoc = { id: 'doc' + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36), categoria: cat, fecha: hoyISO(), por: 'Acudiente', origen: 'Padres' };
+          let refA = null;
+          if(a && a.b64 && !a.drive) refA = await subirDocAStorage(a, 'matriculas/' + m.id + '/' + sanearNombreStorage(cat) + '-' + sanearNombreStorage(a.nombre));
+          const nd = (refA && refA.storage) ? Object.assign({}, refA, extraDoc) : copiaDocNube(a, extraDoc);
+          cambiosM['matriculas2027/' + m.id + '/documentos/' + (base + nuevosM.length)] = nd;
+          nuevosM.push(nd);
+        }
+        if(nuevosM.length){
+          const okM = await guardarMultipathVias(cambiosM);
+          if(!okM) continue;
+          nuevosM.forEach(d => m.documentos.push(d));
+          cambio = true;
+        }
+      }
+      guardados[cat] = true;
+    }
+    if(cambio) guardar();
+    return cambio;
+  }catch(e){ return false; }
+}
 async function sincronizarProceso2027(){
   if(!FB_DB) return;
   if((typeof MODO_ARCHIVO !== 'undefined' && MODO_ARCHIVO) || (typeof SIMULANDO !== 'undefined' && SIMULANDO)) return;
@@ -2486,8 +2544,10 @@ async function sincronizarProceso2027(){
       if(vistos[k]) return false; vistos[k] = true; return true;
     });
     const clavesVigentes = {};
+    let huboCopias = false;
     await Promise.all(lista.map(async m => {
       const e = m.estudiante || {};
+      if(await matriAutoGuardarFirmas(m)) huboCopias = true;
       const clave = await sha256Hex(normDocMatricula(e.docNumero));
       clavesVigentes[clave] = true;
       await FB_DB.ref('proceso2027/' + clave).set({
@@ -2501,6 +2561,7 @@ async function sincronizarProceso2027(){
         actualizado: Date.now()
       });
     }));
+    if(huboCopias){ try{ await sincronizarConsulta2027(true); }catch(e3){} }
     if(lista.length){
       try{
         const snapP = await FB_DB.ref('proceso2027').once('value');
