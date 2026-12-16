@@ -2360,7 +2360,7 @@ function matriTarjetaHTML(m){
         matriFilaHTML('Discapacidad (SIMAT)', e.simDiscapacidad) + matriFilaHTML('Tipo de discapacidad', e.simTipoDiscapacidad) +
         matriFilaHTML('Víctima del conflicto', e.simVictima) + matriFilaHTML('Capacidades excepcionales', e.simCapacidades) +
       '</div>';
-      h += matriDocsChecklistHTML(m) + matriDocsPanelHTML(m) + matriDocsGuardadosHTML(m);
+      h += matriDocsChecklistHTML(m) + matriFirmasHTML(m) + matriDocsPanelHTML(m) + matriDocsGuardadosHTML(m);
     }
   return h + '</div>';
 }
@@ -2465,8 +2465,12 @@ function matriEnviosDocsDe(m){
   (Array.isArray(m.docsEnvios) ? m.docsEnvios : []).forEach(x => { if(x && (x.ts || 0) && !porTs[x.ts]) porTs[x.ts] = { ts: x.ts || 0, estado: x.estado || 'PENDIENTE', tsResolucion: x.tsResolucion || 0, categoria: x.categoria || 'Documentos', archivos: Array.isArray(x.archivos) ? x.archivos : [] }; });
   const catsGuardadas = {};
   matriDocsTodosDe(m).forEach(d => { const c = d.categoria || ''; catsGuardadas[c] = true; Object.keys(DOC_CATEGORIA_ALIAS).forEach(k => { if(k === c) (DOC_CATEGORIA_ALIAS[k] || []).forEach(a => { catsGuardadas[a] = true; }); else if((DOC_CATEGORIA_ALIAS[k] || []).indexOf(c) >= 0) catsGuardadas[k] = true; }); });
+  /* Las FIRMAS no se «retiran» en la línea siguiente: la firma vive en la propia solicitud
+     y el colegio la cuenta como guardada con el envío ATENDIDA (matriFirmaEstadoDe);
+     publicarlas RETIRADO hacía que al padre le saliera «el colegio retiró tu firma, fírmala
+     de nuevo» aunque ya había firmado (caso Alessandro Mendoza, 2026-12-15). */
   return Object.keys(porTs).map(k => porTs[k]).sort((a, b) => a.ts - b.ts)
-    .map(x => (x.estado === 'ATENDIDA' && !catsGuardadas[x.categoria || ''] ? Object.assign({}, x, { estado: 'RETIRADO' }) : x));
+    .map(x => (x.estado === 'ATENDIDA' && !catsGuardadas[x.categoria || ''] && (x.categoria || '') !== 'Autorización de uso de imagen (firmada)' && (x.categoria || '') !== 'Contrato de matrícula (firmado)' ? Object.assign({}, x, { estado: 'RETIRADO' }) : x));
 }
 async function sincronizarProceso2027(){
   if(!FB_DB) return;
@@ -3934,7 +3938,7 @@ async function sincronizarConsulta2027(forzar){
           anio: String((DB.instituto || {}).anio || ''),
           notas: blqE ? null : notasParaPadres(e), asistencia: blqE ? null : asistenciaParaPadres(e), pagos: pgE, bloqueado: blqE, calendario: calendarioParaPadres(),
           manualHtml: MANUAL_CONVIVENCIA_HTML, genero: e.datos.genero || '', nequiCert: (DB.instituto || {}).nequiCert || '', precioCert: precioCertificado(),
-          foto: e.foto || '', documentos: documentosParaPadres(e), enviosDocs: enviosDocsParaPadres(e), docsRequeridos: docsRequeridosDe(e),
+          foto: e.foto || '', documentos: documentosParaPadres(e), enviosDocs: enviosDocsParaPadres(e), docsRequeridos: docsRequeridosParaPadres(e),
           proxAnio: proxPorDoc[normDocMatricula(e.datos.docNumero)] || null,
           utiles: null
         };
@@ -4205,6 +4209,27 @@ function matriDocsModal(mid){
     + '</div>';
   ov.addEventListener('click', ev => { if(ev.target === ov) matriCerrarDocsModal(); });
   document.body.appendChild(ov);
+}
+/* FIRMAS EN EL DETALLE DE LA MATRÍCULA (pedido de Andres, 2026-12-15: «en matrículas en
+   detalle no veo las firmas»): bloque propio con el estado de cada firma según
+   matriFirmaEstadoDe (pendiente / por guardar / firmada y guardada) y acceso al documento. */
+function matriFirmasHTML(m){
+  const docs = matriDocsTodosDe(m);
+  const docNM = normDocMatricula((m.estudiante || {}).docNumero || '');
+  const fila = (icono, titulo, cat) => {
+    const est = matriFirmaEstadoDe(m, cat);
+    const gi = docs.findIndex(d => (d.categoria || '') === cat);
+    const chip = est === 'guardada' ? '<span class="sem c">✔ Firmada y guardada</span>'
+      : est === 'revision' ? '<span class="sem b">🕐 Firmada — por guardar</span>'
+      : '<span class="sem">Pendiente por firmar</span>';
+    let ver = '';
+    if(gi >= 0){ const dg = docs[gi]; ver = ' ' + (dg._enFicha ? '<button class="btn btn-sec mini" onclick="matriVerDocEnFicha(\'' + docNM + '\',' + dg._idx + ')">Ver</button>' : '<button class="btn btn-sec mini" onclick="matriVerDocGuardado(\'' + m.id + '\',' + dg._idx + ')">Ver</button>'); }
+    return '<div style="margin-top:6px">' + icono + ' <strong>' + titulo + ':</strong> ' + chip + ver + '</div>';
+  };
+  return '<div style="background:#f4fbf4;border:1px solid #cde6cd;border-radius:10px;padding:10px 12px;margin-top:12px"><strong>✍️ Firmas del acudiente</strong>'
+    + fila('✍️', 'Autorización de uso de imagen', 'Autorización de uso de imagen (firmada)')
+    + fila('📝', 'Contrato de matrícula', 'Contrato de matrícula (firmado)')
+    + '<p class="ayuda" style="margin:6px 0 0">«Por guardar»: el padre ya firmó y el documento llegó — guárdalo desde «Documentos enviados por el acudiente» y pasará a «Firmada y guardada».</p></div>';
 }
 function matriDocsGuardadosHTML(m){
   const docs = Array.isArray(m.documentos) ? m.documentos : [];
@@ -5366,6 +5391,28 @@ function docsRequeridosDe(e){
   const docs = Array.isArray(e.documentos) ? e.documentos : [];
   return lista.map(nombre => ({ nombre: nombre, ok: docCumple(docs, nombre) }));
 }
+/* REQUERIDOS PARA LA CONSULTA DEL PADRE (2026-12-15, caso Alessandro Mendoza): un requisito
+   también cuenta como cumplido si el documento quedó guardado en la MATRÍCULA 2027 del
+   estudiante o si su envío ya fue ATENDIDO por el colegio; sin esto, docsRequeridosDe (que
+   solo mira la ficha) dejaba al padre viendo «Pendiente por enviar» con todo aceptado. */
+function docsRequeridosParaPadres(e){
+  const base = docsRequeridosDe(e);
+  if(base.every(r => r.ok)) return base;
+  const docNE = normDocMatricula((e.datos || {}).docNumero || '');
+  let docsMatri = null;
+  if(docNE && typeof MATRI !== 'undefined'){
+    const mm = Object.keys(MATRI).map(k => MATRI[k]).find(x => x && x.estudiante && normDocMatricula(x.estudiante.docNumero || '') === docNE);
+    if(mm) docsMatri = matriDocsTodosDe(mm);
+  }
+  const env = enviosDocsParaPadres(e);
+  return base.map(r => {
+    if(r.ok) return r;
+    const okEnv = env.some(x => x.estado === 'ATENDIDA' && (x.categoria || '') === r.nombre);
+    const okMatri = docsMatri ? docCumple(docsMatri, r.nombre) : false;
+    return (okEnv || okMatri) ? { nombre: r.nombre, ok: true } : r;
+  });
+}
+
 function docsCompletitud(e){
   const req = docsRequeridosDe(e); if(!req.length) return null;
   return { n: req.filter(r => r.ok).length, total: req.length };
