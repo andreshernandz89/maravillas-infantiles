@@ -4210,7 +4210,17 @@ async function matriCorregirYReingresar(id){
   let staged;
   try{ const v = await fbREST('GET', 'proximoAnio/' + anioDestino + '/estudiantes', undefined, 20000); staged = Array.isArray(v) ? v : (v ? Object.values(v) : []); }
   catch(err){ alert('No se pudo revisar la lista del año ' + anioDestino + ' (' + err.message + '); no se hizo ningún cambio.'); return; }
-  if(staged.some(x => x.datos && normDocMatricula(x.datos.docNumero) === doc)){ alert('Este estudiante ya está pre-matriculado para el año ' + anioDestino + '. No se creó un duplicado.'); return; }
+  if(staged.some(x => x.datos && normDocMatricula(x.datos.docNumero) === doc)){
+    /* RECONCILIACIÓN (2026-12-17): la ficha ya existe; se completa el paso. */
+    try{ const okImp = await escribirNubeSeguro('matriculas2027/' + id, { tramite: 'NUEVA', estado: 'IMPORTADA', anioCreado: anioDestino }, true); if(!okImp) throw new Error('la nube no confirmó el cambio de etapa'); m.tramite = 'NUEVA'; m.estado = 'IMPORTADA'; m.anioCreado = anioDestino; }
+    catch(err){ alert('El estudiante ya está pre-matriculado para el año ' + anioDestino + ', pero no se pudo mover la solicitud a Matriculados: ' + err.message); return; }
+    registrarCambio('Matrícula reconciliada (reingreso): la ficha de ' + anioDestino + ' ya existía y la solicitud pasó a Matriculados');
+    sincronizarProceso2027();
+    renderMatriculas();
+    matriAvisarCorreoAuto(id, 'IMPORTADA');
+    alert('✅ Este estudiante ya estaba pre-matriculado para el año ' + anioDestino + '; no se creó un duplicado y la solicitud quedó en Matriculados.');
+    return;
+  }
   const okT = await escribirNubeSeguro('matriculas2027/' + id, { tramite: 'NUEVA' }, true);
   if(!okT){ alert('La nube no confirmó el cambio de tipo; inténtalo de nuevo.'); return; }
   m.tramite = 'NUEVA';
@@ -4687,7 +4697,16 @@ async function matriCrearEstudianteEn(id, anioDestino){
     try{ const v = await fbREST('GET', 'proximoAnio/' + anioDestino + '/estudiantes', undefined, 20000); staged = Array.isArray(v) ? v : (v ? Object.values(v) : []); }
     catch(err){ alert('No se pudo revisar la lista del año ' + anioDestino + ': ' + err.message); return; }
     if(staged.some(x => x.datos && normDocMatricula(x.datos.docNumero) === docNormCrear)){
-      alert('Este estudiante ya fue creado para el año ' + anioDestino + ' (pre-matrícula). No se creó un duplicado.');
+      /* RECONCILIACIÓN (2026-12-17): la ficha del año próximo ya existe (un
+         intento anterior guardó la lista pero no alcanzó a mover la tarjeta);
+         se completa el paso a Matriculados en vez de dejarla en Admitidos. */
+      try{ const okImp = await escribirNubeSeguro('matriculas2027/' + id, { estado: 'IMPORTADA', anioCreado: anioDestino }, true); if(!okImp) throw new Error('la nube no confirmó el cambio de etapa'); m.estado = 'IMPORTADA'; m.anioCreado = anioDestino; }
+      catch(err){ alert('El estudiante ya está creado para el año ' + anioDestino + ', pero no se pudo mover la solicitud a Matriculados: ' + err.message); return; }
+      registrarCambio('Matrícula reconciliada: la ficha de ' + anioDestino + ' ya existía y la solicitud pasó a Matriculados');
+      sincronizarProceso2027();
+      renderMatriculas();
+      matriAvisarCorreoAuto(id, 'IMPORTADA');
+      alert('✅ Este estudiante ya estaba creado para el año ' + anioDestino + ' (pre-matrícula); no se creó un duplicado y la solicitud quedó en Matriculados.');
       return;
     }
   }
