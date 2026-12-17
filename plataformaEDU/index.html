@@ -2330,6 +2330,9 @@ function matriTarjetaHTML(m){
     h += (!esAct ? '<button class="btn mini" style="background:#0f47b8;color:#fff" onclick="matriCrearEstudiante(\'' + m.id + '\')"><span class="sim-mas">+</span> Crear estudiante</button>' : '') +
       '<button class="btn btn-sec mini" onclick="matriEstado(\'' + m.id + '\',\'PROCESO\')">↩ En proceso</button>';
   }
+  if(etapa !== 'IMPORTADA' && !esAct && (m.estudiante || {}).docNumero && DB.estudiantes.some(x => x.datos && normDocMatricula(x.datos.docNumero) === normDocMatricula(m.estudiante.docNumero))){
+    h += '<button class="btn btn-sec mini" onclick="matriCorregirTramite(\'' + m.id + '\')">🔁 Es actualización</button>';
+  }
   if(etapa === 'IMPORTADA'){
     h += '<button class="btn btn-sec mini" onclick="matriDevolverAdmitido(\'' + m.id + '\')">↩ Devolver a Admitido</button>';
   }
@@ -4099,6 +4102,26 @@ function enviosDocsParaPadres(e){
     .filter(s => s.tipoSolicitud === 'DOCUMENTO' && String(s.docNumero || '').trim() === docNum)
     .sort((a, b) => (a.ts || 0) - (b.ts || 0))
     .map(s => ({ ts: s.ts || 0, estado: s.estado || 'PENDIENTE', tsResolucion: s.tsResolucion || 0, categoria: s.categoria || 'Documentos', archivos: (s.adjuntos || []).map(a => a.nombre || 'archivo') }));
+}
+/* CORREGIR EL TIPO DE TRÁMITE (2026-12-17): a veces el acudiente de un estudiante
+   ANTIGUO llena el formulario como si fuera NUEVO; la tarjeta queda con «Crear
+   estudiante» y la plataforma lo bloquea porque el documento ya es estudiante
+   (casos Maximiliano Lázaro y Nataly Pulgar). Esta corrección marca el trámite
+   como ACTUALIZACION, con confirmación, y la tarjeta pasa a ofrecer «Actualizar
+   ficha», que es el camino de los antiguos a Matriculados. */
+async function matriCorregirTramite(id){
+  const m = MATRI[id]; if(!m) return;
+  const e = m.estudiante || {};
+  const doc = normDocMatricula(e.docNumero || '');
+  const est = doc ? DB.estudiantes.find(x => x.datos && normDocMatricula(x.datos.docNumero) === doc) : null;
+  if(!est){ alert('No encontré un estudiante con el documento ' + (e.docNumero || '—') + ': no parece ser una actualización.'); return; }
+  if(!confirm('Este documento ya es el estudiante ' + est.nombre + '.\n\n¿Marcar esta solicitud como ACTUALIZACIÓN (estudiante antiguo)? La tarjeta pasará a ofrecer «Actualizar ficha».')) return;
+  const okT = await escribirNubeSeguro('matriculas2027/' + id, { tramite: 'ACTUALIZACION' }, true);
+  if(!okT){ alert('La nube no confirmó el cambio de tipo; inténtalo de nuevo.'); return; }
+  m.tramite = 'ACTUALIZACION';
+  registrarCambio('Tipo de trámite corregido a ACTUALIZACION (el acudiente lo había enviado como nuevo): ' + (((e.nombres || '') + ' ' + (e.apellidos || '')).trim()));
+  sincronizarProceso2027();
+  renderMatriculas();
 }
 async function matriActualizarFicha(id){
   if(MODO_ARCHIVO || (typeof SIMULANDO !== 'undefined' && SIMULANDO)){ alert('Estás en una vista de solo lectura (año anterior o simulación de perfil). Vuelve a tu vista normal para hacer cambios.'); return; }
