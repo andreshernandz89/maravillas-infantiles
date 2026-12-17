@@ -2335,6 +2335,9 @@ function matriTarjetaHTML(m){
   if(etapa !== 'IMPORTADA' && !esAct && (m.estudiante || {}).docNumero && DB.estudiantes.some(x => x.datos && normDocMatricula(x.datos.docNumero) === normDocMatricula(m.estudiante.docNumero))){
     h += '<button class="btn btn-sec mini" onclick="matriCorregirTramite(\'' + m.id + '\')">🔁 Es actualización</button>';
   }
+  if(etapa !== 'IMPORTADA' && esAct && (m.estudiante || {}).docNumero && !DB.estudiantes.some(x => x.datos && normDocMatricula(x.datos.docNumero) === normDocMatricula(m.estudiante.docNumero))){
+    h += '<button class="btn btn-sec mini" onclick="matriCorregirReingreso(\'' + m.id + '\')">🔁 Es reingreso / nueva</button>';
+  }
   if(etapa === 'IMPORTADA'){
     h += '<button class="btn btn-sec mini" onclick="matriDevolverAdmitido(\'' + m.id + '\')">↩ Devolver a Admitido</button>';
   }
@@ -4164,6 +4167,74 @@ async function matriCorregirYActualizar(id){
   matriEstado(id, 'IMPORTADA');
   sincronizarProceso2027();
   renderMatriculas();
+}
+/* CORREGIR A REINGRESO / NUEVA (2026-12-17): el inverso del caso de arriba — el
+   formulario viene marcado ACTUALIZACION pero el documento NO está en la lista
+   del año actual (reingreso de años anteriores, caso Julieta Vargas Mantilla,
+   estudiante 2025 que no cursó 2026; o un acudiente nuevo que marcó
+   «actualización» por error). «Actualizar ficha» no encuentra a quién
+   actualizar. La corrección marca el trámite NUEVA y crea la ficha del año
+   próximo con los datos del formulario, sin confirm() nativo y con la doble
+   vía de la nube, igual que matriCorregirYActualizar. */
+function matriCorregirReingreso(id){
+  const m = MATRI[id]; if(!m) return;
+  const e = m.estudiante || {};
+  const doc = normDocMatricula(e.docNumero || '');
+  const est = doc ? DB.estudiantes.find(x => x.datos && normDocMatricula(x.datos.docNumero) === doc) : null;
+  if(est){ alert('El documento ' + (e.docNumero || '—') + ' SÍ es el estudiante ' + est.nombre + ' del año actual: usa «Actualizar ficha».'); return; }
+  if(!doc){ alert('Este formulario no trae el número de documento del estudiante.'); return; }
+  const anioProx = (Number(typeof anioDe === 'function' ? anioDe(DB) : ((DB.instituto || {}).anio || 0)) || 0) + 1;
+  const viejo = document.getElementById('matri-reingreso-modal'); if(viejo) viejo.remove();
+  const ov = document.createElement('div');
+  ov.id = 'matri-reingreso-modal';
+  ov.setAttribute('style', 'position:fixed;inset:0;background:rgba(10,18,32,.55);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px');
+  ov.innerHTML = '<div style="background:#fff;border-radius:14px;max-width:520px;width:100%;padding:20px;box-shadow:0 18px 50px rgba(0,0,0,.35)">'
+    + '<h3 style="margin:0 0 6px">¿Es un reingreso o estudiante nuevo?</h3>'
+    + '<p class="ayuda" style="margin:0 0 14px">El documento <strong>' + esc(e.docNumero || '') + '</strong> no está en la lista de estudiantes del año actual (puede ser un reingreso de años anteriores o un acudiente nuevo que marcó «actualización» por error), así que no hay ficha de este año para actualizar. Al corregir, el trámite queda como <strong>NUEVA</strong>, se crea la ficha para el año próximo ' + anioProx + ' (grado ' + esc(m.grado || '') + ') con los datos enviados y la solicitud pasa a <strong>Matriculados</strong>. El historial de años anteriores queda intacto en su archivo.</p>'
+    + '<button class="btn" style="width:100%;margin-bottom:10px" onclick="matriCorregirYReingresar(\'' + id + '\')">✔ Corregir y pasar a Matriculados</button>'
+    + '<button class="btn btn-sec" style="width:100%" onclick="document.getElementById(\'matri-reingreso-modal\').remove()">Cancelar</button>'
+    + '</div>';
+  document.body.appendChild(ov);
+}
+async function matriCorregirYReingresar(id){
+  const ov = document.getElementById('matri-reingreso-modal'); if(ov) ov.remove();
+  const m = MATRI[id]; if(!m) return;
+  const e = m.estudiante || {}, a = m.acudiente || {};
+  const doc = normDocMatricula(e.docNumero || '');
+  if(!doc){ alert('Este formulario no trae el número de documento del estudiante.'); return; }
+  if(DB.estudiantes.some(x => x.datos && normDocMatricula(x.datos.docNumero) === doc)){ alert('El documento ya es estudiante del año actual: usa «Actualizar ficha».'); return; }
+  const curso = (DB.cursos || []).find(c => normNombre(c.nombre) === normNombre(m.grado || ''));
+  if(!curso){ alert('No hay un curso que coincida con el grado «' + (m.grado || '') + '».'); return; }
+  const anioActual = Number(typeof anioDe === 'function' ? anioDe(DB) : ((DB.instituto || {}).anio || 0)) || 0;
+  const anioDestino = anioActual + 1;
+  let staged;
+  try{ const v = await fbREST('GET', 'proximoAnio/' + anioDestino + '/estudiantes', undefined, 20000); staged = Array.isArray(v) ? v : (v ? Object.values(v) : []); }
+  catch(err){ alert('No se pudo revisar la lista del año ' + anioDestino + ' (' + err.message + '); no se hizo ningún cambio.'); return; }
+  if(staged.some(x => x.datos && normDocMatricula(x.datos.docNumero) === doc)){ alert('Este estudiante ya está pre-matriculado para el año ' + anioDestino + '. No se creó un duplicado.'); return; }
+  const okT = await escribirNubeSeguro('matriculas2027/' + id, { tramite: 'NUEVA' }, true);
+  if(!okT){ alert('La nube no confirmó el cambio de tipo; inténtalo de nuevo.'); return; }
+  m.tramite = 'NUEVA';
+  const nombre = ((e.apellidos || '') + ', ' + (e.nombres || '')).toUpperCase();
+  const ficha = { id: uid(), nombre, cursoId: curso.id, documentos: (Array.isArray(m.documentos) ? m.documentos.map(d => Object.assign({}, d)) : []), datos: {
+    docTipo: e.docTipo || 'RC', docNumero: e.docNumero || '', usuarioPadres: m.usuarioPadres || '', fechaNacimiento: e.fechaNacimiento || '', genero: '',
+    direccion: e.direccion || '', acudiente: a.nombre || '', telAcudiente: a.telefono || '',
+    correoAcudiente: e.correo || '', docTipoAcudiente: 'CC', docNumeroAcudiente: a.cc || '',
+    simDeptoNac: e.simDeptoNac || '', simMuniNac: e.simMuniNac || '', simDeptoRes: e.simDeptoRes || '', simMuniRes: e.simMuniRes || '',
+    simZona: e.simZona || '', simEstrato: e.simEstrato || '', simSisben: e.simSisben || '', simEtnia: e.simEtnia || '', simResguardo: e.simResguardo || '',
+    simEps: e.simEps || '', simRegimen: e.simRegimen || '', simDiscapacidad: e.simDiscapacidad || '',
+    simTipoDiscapacidad: e.simTipoDiscapacidad || '', simVictima: e.simVictima || '', simCapacidades: e.simCapacidades || ''
+  }};
+  staged.push(ficha);
+  const okW = await escribirNubeSeguro('proximoAnio/' + anioDestino + '/estudiantes', staged, false);
+  if(!okW){ alert('No se pudo guardar la pre-matrícula en la nube; la solicitud quedó como NUEVA pero sin crear la ficha. Inténtalo de nuevo con «Crear estudiante».'); return; }
+  registrarCambio('Trámite corregido a NUEVA (reingreso/nuevo: el documento no está en el año actual) y ficha creada para ' + anioDestino + ' desde el formulario 2027: ' + nombre + ' (' + curso.nombre + ')');
+  guardar();
+  try{ const okImp = await escribirNubeSeguro('matriculas2027/' + id, { estado: 'IMPORTADA', anioCreado: anioDestino }, true); if(!okImp) throw new Error('la nube no confirmó el cambio de etapa'); m.estado = 'IMPORTADA'; m.anioCreado = anioDestino; }
+  catch(err){ alert('La ficha se creó, pero no se pudo actualizar la etapa de la matrícula: ' + err.message); }
+  sincronizarProceso2027();
+  renderMatriculas();
+  matriAvisarCorreoAuto(id, 'IMPORTADA');
+  alert('✅ Listo: ' + nombre + ' quedó pre-matriculado para el año ' + anioDestino + ' en ' + curso.nombre + ' y la solicitud pasó a Matriculados.');
 }
 async function matriActualizarFicha(id){
   if(MODO_ARCHIVO || (typeof SIMULANDO !== 'undefined' && SIMULANDO)){ alert('Estás en una vista de solo lectura (año anterior o simulación de perfil). Vuelve a tu vista normal para hacer cambios.'); return; }
