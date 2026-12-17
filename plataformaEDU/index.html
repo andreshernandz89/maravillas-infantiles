@@ -4473,10 +4473,15 @@ function matriFirmasHTML(m){
 }
 function matriDocsGuardadosHTML(m){
   const docs = Array.isArray(m.documentos) ? m.documentos : [];
-  if(!docs.length) return '';
+  /* Las dos firmas tienen su propio bloque («Firmas del acudiente»): no se
+     repiten en esta lista general (2026-12-17). Se conserva el índice
+     original de cada documento para los botones Ver/Eliminar. */
+  const CATS_FIRMA_BLOQUE = ['Autorización de uso de imagen (firmada)', 'Contrato de matrícula (firmado)'];
+  const visibles = docs.map((d, i) => ({ d: d, i: i })).filter(x => CATS_FIRMA_BLOQUE.indexOf(x.d.categoria || '') < 0);
+  if(!visibles.length) return '';
   const edita = (typeof puedeEditarFicha === 'function' && puedeEditarFicha()) && (typeof etapaDe !== 'function' || etapaDe(m) !== 'IMPORTADA');
-  return '<div style="background:#eef4ff;border:1px solid #c9d6f5;border-radius:10px;padding:10px 12px;margin-top:12px"><strong>📁 Documentos guardados en esta matrícula (' + docs.length + '):</strong>'
-    + docs.map((d, i) => '<div style="margin-top:6px">' + (String(d.tipo || '').indexOf('image/') === 0 ? '🖼' : '📄') + ' <a href="#" onclick="matriVerDocGuardado(\'' + m.id + '\',' + i + ');return false">' + esc(d.nombre || 'documento') + '</a>' + (d.categoria ? ' <span class="ayuda">(' + esc(d.categoria) + ')</span>' : '') + (d.fecha ? ' <span class="ayuda">· ' + esc(d.fecha) + '</span>' : '') + (edita ? ' <button class="btn btn-peligro mini" style="margin-left:6px" onclick="matriEliminarDocGuardado(\'' + m.id + '\',' + i + ')">Eliminar</button>' : '') + '</div>').join('')
+  return '<div style="background:#eef4ff;border:1px solid #c9d6f5;border-radius:10px;padding:10px 12px;margin-top:12px"><strong>📁 Documentos guardados en esta matrícula (' + visibles.length + '):</strong>'
+    + visibles.map(x => { const d = x.d, i = x.i; return '<div style="margin-top:6px">' + (String(d.tipo || '').indexOf('image/') === 0 ? '🖼' : '📄') + ' <a href="#" onclick="matriVerDocGuardado(\'' + m.id + '\',' + i + ');return false">' + esc(d.nombre || 'documento') + '</a>' + (d.categoria ? ' <span class="ayuda">(' + esc(d.categoria) + ')</span>' : '') + (d.fecha ? ' <span class="ayuda">· ' + esc(d.fecha) + '</span>' : '') + (edita ? ' <button class="btn btn-peligro mini" style="margin-left:6px" onclick="matriEliminarDocGuardado(\'' + m.id + '\',' + i + ')">Eliminar</button>' : '') + '</div>'; }).join('')
     + '<p class="ayuda" style="margin:6px 0 0">Estos son los archivos que el colegio ya aceptó y guardó. Al crear el estudiante, pasan a su ficha.' + (edita ? ' Si alguno está mal, elimínalo: el requisito volverá a quedar pendiente y la familia deberá enviarlo de nuevo.' : '') + '</p></div>';
 }
 async function matriEliminarDocGuardado(mid, i){
