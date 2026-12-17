@@ -673,6 +673,7 @@ button.btn:hover{ background:var(--azul-osc); }
           <button class="btn sec" onclick="exportarDatos()">⬇️ Exportar datos (JSON)</button>
           <button class="btn sec" onclick="document.getElementById('file-import').click()">⬆️ Importar datos</button>
           <button class="btn sec" onclick="corregirAnioFantasma()">⏪ Corregir el año actual</button>
+          <button class="btn sec" onclick="reconstruirListaProximo()">🔁 Reconstruir lista del año próximo</button>
           <input type="file" id="file-import" accept=".json" class="hidden" onchange="importarDatos(this)">
         </div>
       </div>
@@ -5399,6 +5400,52 @@ async function ejecutarCorreccionAnio(){
   registrarCambio('Corrección del año: la plataforma aparecía en ' + anioMalo + ' sin que nadie hiciera el cambio de año; se devolvió a ' + destino + ' y se borró la pre-matrícula fantasma de ' + (anioMalo + 1));
   guardar();
   setTimeout(()=>{ try{ location.reload(); }catch(e){} }, 2500);
+}
+/* RECONSTRUIR LA LISTA DEL AÑO PRÓXIMO (2026-12-17): la lista de pre-matriculados
+   (proximoAnio/{año}/estudiantes) apareció vacía sin que nadie la borrara, con las
+   matrículas en Matriculados intactas. Esta acción (solo dueño) la vuelve a armar
+   desde las matrículas IMPORTADAS: los antiguos desde su ficha actual y los nuevos
+   desde su formulario. Solo AGREGA los que falten; si la lectura actual falla, no
+   escribe nada. */
+async function reconstruirListaProximo(){
+  if(!esOwner()){ alert('Solo el dueño (owner) puede reconstruir la lista.'); return; }
+  const anioActual = anioDe(DB); const destino = anioActual + 1;
+  let actuales = null;
+  try{ const v = await fbREST('GET', 'proximoAnio/' + destino + '/estudiantes', undefined, 20000); actuales = Array.isArray(v) ? v : (v ? Object.values(v) : []); }
+  catch(e){ alert('No se pudo leer la lista actual del año ' + destino + ' (' + e.message + '). No se escribió nada.'); return; }
+  const porDoc = {};
+  (actuales || []).forEach(x => { if(x && x.datos && normDocMatricula(x.datos.docNumero || '')) porDoc[normDocMatricula(x.datos.docNumero)] = x; });
+  let agregados = 0;
+  Object.keys(MATRI || {}).forEach(id => {
+    const m = MATRI[id]; if(!m || etapaDe(m) !== 'IMPORTADA') return;
+    const e = m.estudiante || {}, a = m.acudiente || {};
+    const doc = normDocMatricula(e.docNumero || ''); if(!doc || porDoc[doc]) return;
+    const curso = (DB.cursos || []).find(c => normNombre(c.nombre) === normNombre(m.grado || ''));
+    if(!curso) return;
+    if(m.tramite === 'ACTUALIZACION'){
+      const est = (DB.estudiantes || []).find(x => x.datos && normDocMatricula(x.datos.docNumero || '') === doc);
+      if(!est) return;
+      const docsLimpios = matriDocsTodosDe(m).map(d => { const c = Object.assign({}, d); delete c._enFicha; delete c._idx; return c; });
+      porDoc[doc] = { id: est.id, nombre: est.nombre, cursoId: curso.id, documentos: docsLimpios, datos: Object.assign({}, est.datos, { usuarioPadres: m.usuarioPadres || (est.datos || {}).usuarioPadres || '' }) };
+    } else {
+      porDoc[doc] = { id: uid(), nombre: ((e.apellidos || '') + ', ' + (e.nombres || '')).toUpperCase(), cursoId: curso.id, documentos: (Array.isArray(m.documentos) ? m.documentos.map(d => Object.assign({}, d)) : []), datos: {
+        docTipo: e.docTipo || 'RC', docNumero: e.docNumero || '', usuarioPadres: m.usuarioPadres || '', fechaNacimiento: e.fechaNacimiento || '', genero: '',
+        direccion: e.direccion || '', acudiente: a.nombre || '', telAcudiente: a.telefono || '',
+        correoAcudiente: e.correo || '', docTipoAcudiente: 'CC', docNumeroAcudiente: a.cc || '',
+        simDeptoNac: e.simDeptoNac || '', simMuniNac: e.simMuniNac || '', simDeptoRes: e.simDeptoRes || '', simMuniRes: e.simMuniRes || '',
+        simZona: e.simZona || '', simEstrato: e.simEstrato || '', simSisben: e.simSisben || '', simEtnia: e.simEtnia || '', simResguardo: e.simResguardo || '',
+        simEps: e.simEps || '', simRegimen: e.simRegimen || '', simDiscapacidad: e.simDiscapacidad || '',
+        simTipoDiscapacidad: e.simTipoDiscapacidad || '', simVictima: e.simVictima || '', simCapacidades: e.simCapacidades || ''
+      }};
+    }
+    agregados++;
+  });
+  const lista = Object.keys(porDoc).map(k => porDoc[k]);
+  if(!agregados){ alert('La lista del año ' + destino + ' ya está completa: ' + lista.length + ' pre-matriculado(s), sin faltantes.'); return; }
+  const okW = await escribirNubeSeguro('proximoAnio/' + destino + '/estudiantes', lista, false);
+  if(!okW){ alert('La nube no confirmó el guardado de la lista reconstruida; inténtalo de nuevo.'); return; }
+  registrarCambio('Lista del año ' + destino + ' reconstruida desde las matrículas en Matriculados: ' + lista.length + ' pre-matriculado(s)');
+  alert('✅ Lista del año ' + destino + ' reconstruida: ' + lista.length + ' pre-matriculado(s).');
 }
 function importarDatos(input){
   if(typeof MODO_ARCHIVO !== 'undefined' && MODO_ARCHIVO){ alert('Estás en una vista de solo lectura (año archivado o vista previa). Vuelve al año actual para importar datos.'); input.value = ''; return; }
