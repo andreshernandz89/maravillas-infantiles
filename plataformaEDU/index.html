@@ -672,6 +672,7 @@ button.btn:hover{ background:var(--azul-osc); }
         <div class="fila">
           <button class="btn sec" onclick="exportarDatos()">⬇️ Exportar datos (JSON)</button>
           <button class="btn sec" onclick="document.getElementById('file-import').click()">⬆️ Importar datos</button>
+          <button class="btn sec" onclick="corregirAnioFantasma()">⏪ Corregir el año actual</button>
           <input type="file" id="file-import" accept=".json" class="hidden" onchange="importarDatos(this)">
         </div>
       </div>
@@ -1323,7 +1324,7 @@ function sembrarPerfilesBase(){
   if(!Array.isArray(DB.perfilesEliminados)) DB.perfilesEliminados = [];
   PERFILES_BASE.forEach(b=>{ if(!DB.perfilesEliminados.includes(b.id) && !DB.perfiles.some(p=>p.id===b.id)) DB.perfiles.push(JSON.parse(JSON.stringify(b))); });
 }
-function guardarNube(){ if(!FB_DB || !NUBE_LISTA) return; const datos = dbParaNube(); const cambios = {}; const enviados = []; const bloqueadas = []; CLAVES_NUBE.forEach(k=>{ if(typeof NUBE_CLAVES_RECIBIDAS !== 'undefined' && !NUBE_CLAVES_RECIBIDAS[k]) return; const h = hashDe(datos[k]); if(hashNube[k] !== h){ const bl = candadoEvaluar(k, datos[k]); if(bl) bloqueadas.push([k, bl]); else { cambios[k] = datos[k]; enviados.push([k, h]); } } }); registrarCandado(bloqueadas); if(!enviados.length) return; ultimoEnvioNube = Date.now(); subirCambiosNube(cambios, enviados); }
+function guardarNube(){ if((typeof MODO_ARCHIVO !== 'undefined' && MODO_ARCHIVO) || (typeof SIMULANDO !== 'undefined' && SIMULANDO)) return; if(!FB_DB || !NUBE_LISTA) return; const datos = dbParaNube(); const cambios = {}; const enviados = []; const bloqueadas = []; CLAVES_NUBE.forEach(k=>{ if(typeof NUBE_CLAVES_RECIBIDAS !== 'undefined' && !NUBE_CLAVES_RECIBIDAS[k]) return; const h = hashDe(datos[k]); if(hashNube[k] !== h){ const bl = candadoEvaluar(k, datos[k]); if(bl) bloqueadas.push([k, bl]); else { cambios[k] = datos[k]; enviados.push([k, h]); } } }); registrarCandado(bloqueadas); if(!enviados.length) return; ultimoEnvioNube = Date.now(); subirCambiosNube(cambios, enviados); }
 /* Subida de las claves cambiadas (2026-12-15): primero el update()
    del SDK con tope de 8 s; si no confirma, el MISMO objeto por REST
    (PATCH al nodo de datos = la misma semántica del update()). Los
@@ -1341,7 +1342,7 @@ function subirCambiosNube(cambios, enviados){
   const timer = setTimeout(() => { tardo = true; viaREST(null); }, 8000);
   Promise.resolve(promesa).then(() => { if(!tardo){ clearTimeout(timer); exito(); } }, err => { if(!tardo){ clearTimeout(timer); viaREST(err); } });
 }
-function programarGuardarNube(){ if(timerNube) clearTimeout(timerNube); timerNube = setTimeout(guardarNube, 600); }
+function programarGuardarNube(){ if((typeof MODO_ARCHIVO !== 'undefined' && MODO_ARCHIVO) || (typeof SIMULANDO !== 'undefined' && SIMULANDO)) return; if(timerNube) clearTimeout(timerNube); timerNube = setTimeout(guardarNube, 600); }
 function migrarModulosPerfiles(){ if(!Array.isArray(DB.perfiles)) return; const ACADEMICOS = ['panel','instituto','cursos','asignaturas','notas','boletines','final','asistencia','planeador','observador']; DB.perfiles.forEach(p=>{ if(!p || p.rol==='owner' || p.modulosV3) return; p.modulos = Array.isArray(p.modulos) ? p.modulos : []; const add = id=>{ if(!p.modulos.includes(id)) p.modulos.push(id); }; if(p.rol==='admin'){ MODULOS_TODOS.forEach(add); } else if(p.rol==='coord'){ ACADEMICOS.forEach(add); add('certificados'); add('matriculas'); } p.modulosV3 = true; }); DB.perfiles.forEach(p=>{ if(!p || p.modulosV4) return; p.modulos = Array.isArray(p.modulos) ? p.modulos : []; const add = id=>{ if(!p.modulos.includes(id)) p.modulos.push(id); }; if(p.rol==='admin'){ MODULOS_TODOS.forEach(add); } else if(p.rol==='coord'){ add('tareas'); add('rector'); } else if(p.rol==='docente'){ add('tareas'); } p.modulosV4 = true; }); DB.perfiles.forEach(p=>{ if(!p || p.modulosV5) return; p.modulos = Array.isArray(p.modulos) ? p.modulos : []; const add = id=>{ if(!p.modulos.includes(id)) p.modulos.push(id); }; if(p.rol==='admin'){ MODULOS_TODOS.forEach(add); } else if(p.rol==='coord'){ add('documentos'); } p.modulosV5 = true; }); DB.perfiles.forEach(p=>{ if(!p || p.modulosV6) return; p.modulos = Array.isArray(p.modulos) ? p.modulos : []; const add = id=>{ if(!p.modulos.includes(id)) p.modulos.push(id); }; if(p.rol==='admin'){ MODULOS_TODOS.forEach(add); } else if(p.rol==='coord'){ add('novedades'); } else if(p.rol==='docente'){ add('novedades'); } p.modulosV6 = true; }); }
 function saneamientoNube(){ migrarModulosPerfiles(); if(!DB.parciales) DB.parciales = {}; if(!DB.asistencia) DB.asistencia = {}; if(!DB.faltaMarca) DB.faltaMarca = {}; if(!DB.faltaAvisos) DB.faltaAvisos = {}; if(!DB.planeadores) DB.planeadores = {}; if(!DB.observadores) DB.observadores = {}; if(!Array.isArray(DB.auditoria)) DB.auditoria = []; if(!Array.isArray(DB.perfiles)) DB.perfiles = []; if(!Array.isArray(DB.perfilesEliminados)) DB.perfilesEliminados = []; if(!Array.isArray(DB.cursos)) DB.cursos = []; if(!Array.isArray(DB.estudiantes)) DB.estudiantes = []; if(!DB.notas) DB.notas = {}; if(!DB.extra) DB.extra = {}; Object.values(DB.asistencia||{}).forEach(pc=>Object.values(pc).forEach(dia=>{ Object.keys(dia).forEach(id=>{ if(dia[id]==='R') dia[id]='P'; }); }));  }
 function nombresEnMayuscula(){
@@ -4172,7 +4173,29 @@ async function matriActualizarFicha(id){
   const est = doc ? DB.estudiantes.find(x => x.datos && normDocMatricula(x.datos.docNumero) === doc) : null;
   if(!est){ alert('No encontré un estudiante con el documento ' + (doc || '—') + '. Revisa el documento escrito en la respuesta; si en realidad es un estudiante nuevo, trátala como matrícula nueva.'); return; }
   const nombreNuevo = ((e.apellidos || '') + ', ' + (e.nombres || '')).toUpperCase();
-  if(!confirm('Actualizar la ficha de ' + est.nombre + ' con los datos que envió el acudiente?' + (e.nombres && e.apellidos && nombreNuevo !== String(est.nombre).toUpperCase() ? '\n\nEl nombre quedaría: ' + nombreNuevo : ''))) return;
+  /* Ventana propia en vez de confirm() nativo (2026-12-17): el nativo no se puede
+     aceptar en sesiones automáticas y se ve distinto en cada navegador. */
+  const viejoA = document.getElementById('matri-actualizar-modal'); if(viejoA) viejoA.remove();
+  const ovA = document.createElement('div');
+  ovA.id = 'matri-actualizar-modal';
+  ovA.setAttribute('style', 'position:fixed;inset:0;background:rgba(10,18,32,.55);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px');
+  ovA.innerHTML = '<div style="background:#fff;border-radius:14px;max-width:520px;width:100%;padding:20px;box-shadow:0 18px 50px rgba(0,0,0,.35)">'
+    + '<h3 style="margin:0 0 6px">¿Actualizar la ficha?</h3>'
+    + '<p class="ayuda" style="margin:0 0 14px">Se actualizará la ficha de <strong>' + esc(est.nombre) + '</strong> con los datos que envió el acudiente.' + (e.nombres && e.apellidos && nombreNuevo !== String(est.nombre).toUpperCase() ? '<br><br>El nombre quedaría: <strong>' + esc(nombreNuevo) + '</strong>' : '') + '<br><br>El estudiante quedará pre-matriculado en el año próximo (grado ' + esc(m.grado || '') + ') y la solicitud pasará a <strong>Matriculados</strong>.</p>'
+    + '<button class="btn" style="width:100%;margin-bottom:10px" onclick="matriActualizarFichaConfirmada(\'' + id + '\')">✔ Actualizar ficha</button>'
+    + '<button class="btn btn-sec" style="width:100%" onclick="document.getElementById(\'matri-actualizar-modal\').remove()">Cancelar</button>'
+    + '</div>';
+  document.body.appendChild(ovA);
+}
+async function matriActualizarFichaConfirmada(id){
+  const ovA2 = document.getElementById('matri-actualizar-modal'); if(ovA2) ovA2.remove();
+  if(MODO_ARCHIVO || (typeof SIMULANDO !== 'undefined' && SIMULANDO)){ alert('Estás en una vista de solo lectura (año anterior o simulación de perfil). Vuelve a tu vista normal para hacer cambios.'); return; }
+  const m = MATRI[id]; if(!m) return;
+  const e = m.estudiante || {}, a = m.acudiente || {};
+  const doc = normDocMatricula(e.docNumero);
+  const est = doc ? DB.estudiantes.find(x => x.datos && normDocMatricula(x.datos.docNumero) === doc) : null;
+  if(!est){ alert('No encontré un estudiante con el documento ' + (doc || '—') + '.'); return; }
+  const nombreNuevo = ((e.apellidos || '') + ', ' + (e.nombres || '')).toUpperCase();
   if(e.nombres && e.apellidos) est.nombre = nombreNuevo;
   est.datos = Object.assign({}, est.datos, {
     docTipo: e.docTipo || est.datos.docTipo || 'RC', docNumero: doc,
@@ -5007,7 +5030,7 @@ function volcarCopiaLocal(){
   if(espera <= 0){ escribirIDB(); }
   else if(!IDB_TIMER){ IDB_TIMER = setTimeout(() => { IDB_TIMER = null; escribirIDB(); }, espera); }
 }
-function guardarCopiaLocal(){
+function guardarCopiaLocal(){ if((typeof MODO_ARCHIVO !== 'undefined' && MODO_ARCHIVO) || (typeof SIMULANDO !== 'undefined' && SIMULANDO)) return;
   /* Fase 0 (2026-12-15): la copia local vive SOLO en IndexedDB. Antes, cada
      guardar() serializaba la base completa (~17 MB) y la intentaba meter en
      localStorage, cuyo límite (5–10 MB) hacía fallar el setItem SIEMPRE: de
@@ -5342,6 +5365,41 @@ function exportarDatos(){
   a.download = 'respaldo-boletines-' + new Date().toISOString().slice(0,10) + '.json'; a.click();
   URL.revokeObjectURL(a.href);
   alert('Respaldo descargado. OJO: contiene los datos personales de los estudiantes — guárdalo en un lugar seguro y no lo compartas por canales inseguros. Las contraseñas del personal NO se incluyen en el archivo.');
+}
+/* CORREGIR EL AÑO FANTASMA (2026-12-17): la plataforma apareció dos veces con el
+   año siguiente como actual (2026-12-07 y 2026-12-17) sin que nadie hiciera el
+   cambio de año: solo se voltea el año en la configuración; la lista de
+   estudiantes queda intacta. Esta corrección (solo dueño, con ventana propia)
+   devuelve el año al lectivo vigente y borra la pre-matrícula fantasma del año
+   siguiente al falso, que es donde caen los registros mal puestos (caso Ana
+   Sofia Ríos, puesta en 2028). */
+function corregirAnioFantasma(){
+  if(!esOwner()){ alert('Solo el dueño (owner) puede corregir el año.'); return; }
+  const anioMalo = anioDe(DB); const destino = anioMalo - 1;
+  if(!destino || destino < 2020){ alert('No hay un año anterior válido para volver.'); return; }
+  const viejo = document.getElementById('anio-fantasma-modal'); if(viejo) viejo.remove();
+  const ov = document.createElement('div');
+  ov.id = 'anio-fantasma-modal';
+  ov.setAttribute('style', 'position:fixed;inset:0;background:rgba(10,18,32,.55);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px');
+  ov.innerHTML = '<div style="background:#fff;border-radius:14px;max-width:520px;width:100%;padding:20px;box-shadow:0 18px 50px rgba(0,0,0,.35)">'
+    + '<h3 style="margin:0 0 6px">¿Corregir el año actual?</h3>'
+    + '<p class="ayuda" style="margin:0 0 14px">La plataforma aparece en el año <strong>' + anioMalo + '</strong>, pero el año lectivo vigente es <strong>' + destino + '</strong> (el cambio de año todavía no se ha hecho). Al corregir: el año vuelve a ' + destino + ', se borra la pre-matrícula fantasma de ' + (anioMalo + 1) + ' y la página se recarga. <strong>Los datos de los estudiantes no se tocan.</strong></p>'
+    + '<button class="btn" style="width:100%;margin-bottom:10px" onclick="ejecutarCorreccionAnio()">✔ Volver al año ' + destino + '</button>'
+    + '<button class="btn btn-sec" style="width:100%" onclick="document.getElementById(\'anio-fantasma-modal\').remove()">Cancelar</button>'
+    + '</div>';
+  document.body.appendChild(ov);
+}
+async function ejecutarCorreccionAnio(){
+  const ov = document.getElementById('anio-fantasma-modal'); if(ov) ov.remove();
+  if(!esOwner()) return;
+  const anioMalo = anioDe(DB); const destino = anioMalo - 1;
+  if(!destino || destino < 2020) return;
+  try{ await FB_DB.ref('proximoAnio/' + (anioMalo + 1)).remove(); }catch(e){}
+  if(!DB.instituto) DB.instituto = {};
+  DB.instituto.anio = String(destino);
+  registrarCambio('Corrección del año: la plataforma aparecía en ' + anioMalo + ' sin que nadie hiciera el cambio de año; se devolvió a ' + destino + ' y se borró la pre-matrícula fantasma de ' + (anioMalo + 1));
+  guardar();
+  setTimeout(()=>{ try{ location.reload(); }catch(e){} }, 2500);
 }
 function importarDatos(input){
   if(typeof MODO_ARCHIVO !== 'undefined' && MODO_ARCHIVO){ alert('Estás en una vista de solo lectura (año archivado o vista previa). Vuelve al año actual para importar datos.'); input.value = ''; return; }
