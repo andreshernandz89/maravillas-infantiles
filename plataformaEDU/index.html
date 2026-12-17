@@ -4106,20 +4106,61 @@ function enviosDocsParaPadres(e){
 /* CORREGIR EL TIPO DE TRÁMITE (2026-12-17): a veces el acudiente de un estudiante
    ANTIGUO llena el formulario como si fuera NUEVO; la tarjeta queda con «Crear
    estudiante» y la plataforma lo bloquea porque el documento ya es estudiante
-   (casos Maximiliano Lázaro y Nataly Pulgar). Esta corrección marca el trámite
-   como ACTUALIZACION, con confirmación, y la tarjeta pasa a ofrecer «Actualizar
-   ficha», que es el camino de los antiguos a Matriculados. */
-async function matriCorregirTramite(id){
+   (casos Maximiliano Lázaro y Nataly Pulgar). La corrección usa una ventana
+   propia (no confirm() nativo) y hace todo el camino de una vez: marca el
+   trámite ACTUALIZACION, actualiza la ficha con los datos enviados,
+   pre-matricula al estudiante en el año próximo y pasa la solicitud a
+   Matriculados — el mismo efecto de «Actualizar ficha». */
+function matriCorregirTramite(id){
   const m = MATRI[id]; if(!m) return;
   const e = m.estudiante || {};
   const doc = normDocMatricula(e.docNumero || '');
   const est = doc ? DB.estudiantes.find(x => x.datos && normDocMatricula(x.datos.docNumero) === doc) : null;
   if(!est){ alert('No encontré un estudiante con el documento ' + (e.docNumero || '—') + ': no parece ser una actualización.'); return; }
-  if(!confirm('Este documento ya es el estudiante ' + est.nombre + '.\n\n¿Marcar esta solicitud como ACTUALIZACIÓN (estudiante antiguo)? La tarjeta pasará a ofrecer «Actualizar ficha».')) return;
+  const viejo = document.getElementById('matri-corregir-modal'); if(viejo) viejo.remove();
+  const ov = document.createElement('div');
+  ov.id = 'matri-corregir-modal';
+  ov.setAttribute('style', 'position:fixed;inset:0;background:rgba(10,18,32,.55);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px');
+  ov.innerHTML = '<div style="background:#fff;border-radius:14px;max-width:520px;width:100%;padding:20px;box-shadow:0 18px 50px rgba(0,0,0,.35)">'
+    + '<h3 style="margin:0 0 6px">¿Es una actualización?</h3>'
+    + '<p class="ayuda" style="margin:0 0 14px">El documento ya es el estudiante <strong>' + esc(est.nombre) + '</strong>: el acudiente envió el formulario como nuevo por error. Al corregir, la ficha se actualiza con los datos enviados, el estudiante queda pre-matriculado en el año próximo (grado ' + esc(m.grado || '') + ') y la solicitud pasa a <strong>Matriculados</strong>.</p>'
+    + '<button class="btn" style="width:100%;margin-bottom:10px" onclick="matriCorregirYActualizar(\'' + id + '\')">✔ Corregir y pasar a Matriculados</button>'
+    + '<button class="btn btn-sec" style="width:100%" onclick="document.getElementById(\'matri-corregir-modal\').remove()">Cancelar</button>'
+    + '</div>';
+  document.body.appendChild(ov);
+}
+async function matriCorregirYActualizar(id){
+  const ov = document.getElementById('matri-corregir-modal'); if(ov) ov.remove();
+  const m = MATRI[id]; if(!m) return;
+  const e = m.estudiante || {}, a = m.acudiente || {};
+  const doc = normDocMatricula(e.docNumero || '');
+  const est = doc ? DB.estudiantes.find(x => x.datos && normDocMatricula(x.datos.docNumero) === doc) : null;
+  if(!est){ alert('No encontré un estudiante con el documento ' + (e.docNumero || '—') + '.'); return; }
   const okT = await escribirNubeSeguro('matriculas2027/' + id, { tramite: 'ACTUALIZACION' }, true);
   if(!okT){ alert('La nube no confirmó el cambio de tipo; inténtalo de nuevo.'); return; }
   m.tramite = 'ACTUALIZACION';
-  registrarCambio('Tipo de trámite corregido a ACTUALIZACION (el acudiente lo había enviado como nuevo): ' + (((e.nombres || '') + ' ' + (e.apellidos || '')).trim()));
+  const nombreNuevo = ((e.apellidos || '') + ', ' + (e.nombres || '')).toUpperCase();
+  if(e.nombres && e.apellidos) est.nombre = nombreNuevo;
+  est.datos = Object.assign({}, est.datos, {
+    docTipo: e.docTipo || est.datos.docTipo || 'RC', docNumero: doc,
+    fechaNacimiento: e.fechaNacimiento || est.datos.fechaNacimiento || '',
+    direccion: e.direccion || est.datos.direccion || '',
+    acudiente: a.nombre || est.datos.acudiente || '', telAcudiente: a.telefono || est.datos.telAcudiente || '',
+    correoAcudiente: e.correo || est.datos.correoAcudiente || '',
+    docTipoAcudiente: 'CC', docNumeroAcudiente: a.cc || est.datos.docNumeroAcudiente || '',
+    simDeptoNac: e.simDeptoNac || est.datos.simDeptoNac || '', simMuniNac: e.simMuniNac || est.datos.simMuniNac || '',
+    simDeptoRes: e.simDeptoRes || est.datos.simDeptoRes || '', simMuniRes: e.simMuniRes || est.datos.simMuniRes || '',
+    simZona: e.simZona || est.datos.simZona || '', simEstrato: e.simEstrato || est.datos.simEstrato || '',
+    simSisben: e.simSisben || est.datos.simSisben || '', simEtnia: e.simEtnia || est.datos.simEtnia || '',
+    simResguardo: e.simResguardo || est.datos.simResguardo || '', simEps: e.simEps || est.datos.simEps || '',
+    simRegimen: e.simRegimen || est.datos.simRegimen || '', simDiscapacidad: e.simDiscapacidad || est.datos.simDiscapacidad || '',
+    simTipoDiscapacidad: e.simTipoDiscapacidad || est.datos.simTipoDiscapacidad || '',
+    simVictima: e.simVictima || est.datos.simVictima || '', simCapacidades: e.simCapacidades || est.datos.simCapacidades || ''
+  });
+  registrarCambio('Trámite corregido a ACTUALIZACION y ficha actualizada desde el formulario 2027 (el acudiente lo había enviado como nuevo): ' + est.nombre);
+  guardar();
+  await matriPreMatricularProximo(m, est);
+  matriEstado(id, 'IMPORTADA');
   sincronizarProceso2027();
   renderMatriculas();
 }
