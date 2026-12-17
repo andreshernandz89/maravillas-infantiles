@@ -91,6 +91,7 @@
         <label><input type="radio" name="tramite" value="NUEVA" checked> 🆕 Matrícula nueva</label>
         <label><input type="radio" name="tramite" value="ACTUALIZACION"> 🔄 Actualización de datos (estudiante antiguo)</label>
       </div>
+      <p id="deteccion-msg" style="display:none;margin:0 0 12px;padding:12px 14px;border-radius:12px;font-size:.95rem;line-height:1.45"></p>
       <div class="campo">
         <label for="grado">Grado al que se matricula en 2027 <span class="req">*</span></label>
         <select id="grado" required>
@@ -305,6 +306,94 @@
   document.querySelectorAll('input[name="tramite"]').forEach(r => r.addEventListener('change', () => {
     $('bloque-consulta').style.display = document.querySelector('input[name="tramite"]:checked').value === 'ACTUALIZACION' ? '' : 'none';
   }));
+  /* ============ DETECCIÓN AUTOMÁTICA: ESTUDIANTE NUEVO O ANTIGUO ============
+     Al escribir el documento del estudiante, la página verifica sola si ya
+     está registrado en el colegio (nodo público consulta2027, el mismo de la
+     Consulta de Padres). Si ya es antiguo, el trámite se pasa a ACTUALIZACIÓN
+     y el radio «Matrícula nueva» queda bloqueado: así el papá no puede crear
+     un estudiante antiguo como nuevo (registro duplicado). */
+  const DET_BASE = 'https://plataforma-cemi-default-rtdb.firebaseio.com';
+  let detDoc = '', detAntiguo = false, detProceso = false, detForzado = false, detOcupado = false;
+  function detAviso(html, fondo, borde, color){
+    const p = $('deteccion-msg'); if (!p) return;
+    if (!html){ p.style.display = 'none'; p.innerHTML = ''; return; }
+    p.innerHTML = html;
+    p.style.background = fondo; p.style.border = '1.5px solid ' + borde; p.style.color = color;
+    p.style.display = 'block';
+  }
+  function detRadio(valor){ return document.querySelector('input[name="tramite"][value="' + valor + '"]'); }
+  function detMarcarActualizacion(){
+    const rN = detRadio('NUEVA'), rA = detRadio('ACTUALIZACION');
+    if (rN) rN.disabled = true;
+    if (rA && !rA.checked){ detForzado = true; rA.checked = true; rA.dispatchEvent(new Event('change')); }
+  }
+  function detLiberarNueva(){
+    const rN = detRadio('NUEVA');
+    if (rN) rN.disabled = false;
+    if (detForzado){
+      detForzado = false;
+      const marcado = document.querySelector('input[name="tramite"]:checked');
+      if (rN && marcado && marcado.value === 'ACTUALIZACION'){ rN.checked = true; rN.dispatchEvent(new Event('change')); }
+    }
+  }
+  function detAvisoSegunTramite(){
+    const tr = (document.querySelector('input[name="tramite"]:checked') || {}).value;
+    if (detProceso){
+      detAviso('📩 <strong>Ya hay un formulario registrado para este documento.</strong> Si ya lo enviaste, no es necesario enviarlo de nuevo; si necesitas corregir algún dato, escríbenos al WhatsApp del colegio.', '#fff7e0', '#e3b341', '#6b4e00');
+    } else if (tr === 'ACTUALIZACION'){
+      detAviso('⚠️ Este documento <strong>no aparece como estudiante antiguo</strong>. Verifica bien el número; si es un estudiante nuevo, cambia el tipo de trámite a «Matrícula nueva».', '#fff7e0', '#e3b341', '#6b4e00');
+    } else {
+      detAviso('');
+    }
+  }
+  async function detectarTipoEstudiante(docCrudo){
+    const doc = normDoc(docCrudo);
+    if (!doc || doc.length < 5){ detDoc = ''; detAntiguo = false; detProceso = false; detLiberarNueva(); detAviso(''); return; }
+    if (doc === detDoc || detOcupado) return;
+    detOcupado = true;
+    try {
+      const clave = await sha256Hex(doc);
+      const rs = await Promise.all([
+        fetch(DET_BASE + '/consulta2027/' + clave + '.json').catch(() => null),
+        fetch(DET_BASE + '/proceso2027/' + clave + '.json').catch(() => null)
+      ]);
+      const docEst = normDoc(($('est-docnum') || {}).value), docCon = normDoc(($('consulta-doc') || {}).value);
+      if (docEst !== doc && docCon !== doc){
+        /* El documento cambió mientras se consultaba: se repite con el actual. */
+        const actual = ($('est-docnum') && $('est-docnum').value) || ($('consulta-doc') && $('consulta-doc').value) || '';
+        detOcupado = false;
+        if (normDoc(actual)) detectarTipoEstudiante(actual);
+        return;
+      }
+      const dC = (rs[0] && rs[0].ok) ? await rs[0].json() : null;
+      const dP = (rs[1] && rs[1].ok) ? await rs[1].json() : null;
+      detDoc = doc; detAntiguo = esConsultaValida(dC); detProceso = !!dP;
+      if (detAntiguo){
+        detMarcarActualizacion();
+        let html = '✅ <strong>Este estudiante ya está registrado en el colegio:</strong> el trámite es <strong>ACTUALIZACIÓN de datos</strong>. Por eso cambiamos el tipo de trámite automáticamente y trajimos su información.';
+        if (detProceso) html += '<br>📩 Además, ya recibimos un formulario para este documento; si es el tuyo, no es necesario enviarlo de nuevo.';
+        detAviso(html, '#e7f6ec', '#8fce6e', '#1e5e2e');
+        const cd = $('consulta-doc');
+        if (cd && !normDoc(cd.value)) cd.value = docCrudo;
+        if (cd && normDoc(cd.value) === doc && !$('est-nombres').value) setTimeout(() => { $('btn-consultar').click(); }, 300);
+      } else {
+        detLiberarNueva();
+        detAvisoSegunTramite();
+      }
+    } catch (e) { /* Si la verificación no responde, el formulario sigue normal. */ }
+    detOcupado = false;
+  }
+  ['est-docnum', 'consulta-doc'].forEach(id => {
+    const el = $(id);
+    if (el) el.addEventListener('change', () => detectarTipoEstudiante(el.value));
+  });
+  document.querySelectorAll('input[name="tramite"]').forEach(r => r.addEventListener('change', () => {
+    if (detAntiguo){ detMarcarActualizacion(); return; }
+    const d = ($('est-docnum') && $('est-docnum').value) || ($('consulta-doc') && $('consulta-doc').value) || '';
+    if (normDoc(d) && normDoc(d) !== detDoc) detectarTipoEstudiante(d);
+    else if (detDoc && normDoc(d) === detDoc) detAvisoSegunTramite();
+  }));
+
   $('btn-consultar').addEventListener('click', async () => {
     const doc = $('consulta-doc').value, msg = $('consulta-msg');
     if(!normDoc(doc)){ msg.textContent = 'Escribe el número de documento del estudiante.'; return; }
@@ -464,6 +553,25 @@
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(val('est-correo'))){ mostrarError('El correo electrónico del acudiente no parece válido. Revísalo.'); $('est-correo').focus(); return; }
     if (!$('acepta-pei').checked){ mostrarError('Debes aceptar el P.E.I. y el manual de convivencia para legalizar la matrícula.'); return; }
     if (!$('acepta-datos').checked){ mostrarError('Debes autorizar el tratamiento de los datos personales para poder enviar el formulario.'); return; }
+    /* Red de seguridad de la detección automática: un estudiante antiguo
+       jamás se guarda como matrícula nueva. */
+    if ((document.querySelector('input[name="tramite"]:checked') || {}).value === 'NUEVA'){
+      let antiguoEnvio = (normDoc(val('est-docnum')) === detDoc) ? detAntiguo : null;
+      if (antiguoEnvio === null){
+        try {
+          const claveEnvio = await sha256Hex(normDoc(val('est-docnum')));
+          const rEnvio = await fetch(DET_BASE + '/consulta2027/' + claveEnvio + '.json');
+          antiguoEnvio = rEnvio.ok ? esConsultaValida(await rEnvio.json()) : false;
+        } catch (e) { antiguoEnvio = false; /* Si la verificación no responde, el envío continúa normal. */ }
+      }
+      if (antiguoEnvio){
+        detDoc = normDoc(val('est-docnum')); detAntiguo = true;
+        detMarcarActualizacion();
+        detAviso('✅ <strong>Este estudiante ya está registrado en el colegio:</strong> el trámite es <strong>ACTUALIZACIÓN de datos</strong>. Por eso cambiamos el tipo de trámite automáticamente.', '#e7f6ec', '#8fce6e', '#1e5e2e');
+        mostrarError('Este estudiante ya está registrado en el colegio: su trámite es ACTUALIZACIÓN de datos, no matrícula nueva. Ya cambiamos el tipo de trámite automáticamente; revisa los datos y vuelve a enviar.');
+        return;
+      }
+    }
     const terapias = [...document.querySelectorAll('.terapia:checked')].map(c => c.value);
     if (!terapias.length) $('salud-explique').value = '';
     if (val('simDiscapacidad') !== 'SÍ') $('simTipoDiscapacidad').value = '';
