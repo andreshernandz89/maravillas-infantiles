@@ -423,7 +423,11 @@ async function consultar(){
         if(datos.historial) Object.keys(datos.historial).forEach(a => { HISTORIAL_ACTUAL[a] = datos.historial[a]; });
       }
     }
-    if(datos) DATOS_ACTUAL = datos;
+    /* (2026-12-18) Asignación INCONDICIONAL, como la de PROCESO_ACTUAL: si el
+       documento es de un aspirante (sin consulta), DATOS_ACTUAL queda en null;
+       antes conservaba al estudiante anterior y el encabezado de la sesión lo
+       seguía mostrando sobre el proceso del aspirante (Violeta/Lucia). */
+    DATOS_ACTUAL = datos || null;
     if (datos && window.__vincularPush) window.__vincularPush(clave);
     try{
       const rp = await fetch(RTDB + '/proceso2027/' + clave + '.json');
@@ -898,8 +902,20 @@ async function enviarPagoPension(){
 }
 function altDesp(el){ const c = el.closest('.card'); if(c) c.classList.toggle('abierta'); }
 function pintarSesion(){
-  const d = DATOS_ACTUAL; if(!d) return;
   const q = $('sesion-quien'); if(!q) return;
+  const d = DATOS_ACTUAL;
+  if(!d){
+    /* (2026-12-18) Sesión de aspirante (solo proceso 2027): el encabezado se
+       pinta desde el proceso visible, nunca desde un estudiante anterior. */
+    const p = (typeof PROCESO_ACTUAL !== 'undefined') ? PROCESO_ACTUAL : null;
+    const np = p ? String(p.nombre || '').trim() : '';
+    if(np){
+      const iniP = np.split(/\s+/).filter(Boolean).map(w => w[0]).slice(0, 2).join('').toUpperCase();
+      const avP = $('sesion-avatar'); if(avP && iniP) avP.textContent = iniP;
+      q.innerHTML = '<strong>¡Hola! 👋 Familia de ' + esc(np) + '</strong>';
+    } else { q.innerHTML = ''; }
+    return;
+  }
   const nombre = ((d.nombres || '') + ' ' + (d.apellidos || '')).trim();
   if(!nombre) return;
   const ini = nombre.split(/\s+/).filter(Boolean).map(w => w[0]).slice(0, 2).join('').toUpperCase();
@@ -919,7 +935,7 @@ function cerrarSesion(){
   const u = $('login-usuario'); if(u) u.value = '';
   const cl = $('login-clave'); if(cl) cl.value = '';
   $('resultado').innerHTML = ''; $('error').innerHTML = '';
-  PROCESO_ACTUAL = null; DOC_CONSULTADO = ''; CLAVE_ACTUAL = ''; /* (2026-12-14) nada del estudiante anterior sobrevive al cierre de sesión */
+  PROCESO_ACTUAL = null; DOC_CONSULTADO = ''; CLAVE_ACTUAL = ''; DATOS_ACTUAL = null; /* (2026-12-14, ampliado 2026-12-18) nada del estudiante anterior sobrevive al cierre de sesión */
   const b = $('barra-sesion'); if(b) b.style.display = 'none';
    const ac2 = $('accesos'); if(ac2) ac2.style.display = 'none';
   const c = $('card-login'); if(c) c.style.display = '';
