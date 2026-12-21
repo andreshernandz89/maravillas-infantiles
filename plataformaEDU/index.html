@@ -9279,13 +9279,17 @@ function hojaActaObservador(e){
     + tablasObs
     + '</div>';
 }
-function imprimirActaObservador(){
+async function imprimirActaObservador(){
   if(MODO_ARCHIVO || SIMULANDO) return;
   if(!puedeImprimir()){ alert('Solo el dueño (owner) y el administrativo pueden imprimir documentos.'); return; }
   const estId = $('obs-estudiante').value;
   const e = DB.estudiantes.find(x => x.id === estId);
   if(!e){ alert('Elige primero el estudiante.'); return; }
-  $('print-area').innerHTML = '<div style="width:8.5in;margin:0 auto;padding:0.45in 0.55in;background:#fff">' + hojaActaObservador(e) + '</div>';
+  let htmlActa = hojaActaObservador(e);
+  try{ const urlEscudo = new URL('../escudo.png', location.href).href; htmlActa = htmlActa.split('../escudo.png').join(urlEscudo); }catch(err){}
+  $('print-area').innerHTML = '<div style="width:8.5in;margin:0 auto;padding:0.45in 0.55in;background:#fff">' + htmlActa + '</div>';
+  const imgsObs = Array.from($('print-area').querySelectorAll('img'));
+  await Promise.all(imgsObs.map(im => im.complete ? Promise.resolve() : new Promise(r => { const tObs = setTimeout(r, 4000); im.onload = ()=>{ clearTimeout(tObs); r(); }; im.onerror = ()=>{ clearTimeout(tObs); r(); }; })));
   window.print();
 }
 
