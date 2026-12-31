@@ -510,6 +510,43 @@ body{ padding-top:103px; }
       @media (prefers-reduced-motion: reduce){.luces i{animation:none}}
     </style>
     <!-- NAVIDAD-FIN-CSS -->
+
+    <!-- ESTILO CRISTAL: capa glassmorphism aprobada por Andres tras ver la muestra (2026-12-30). Solo apariencia de superficies: no cambia tamaños, posiciones, textos ni contenido. -->
+    <style>
+      /* === ESTILO CRISTAL (glass) — agregado 2026-12-30 === */
+      /* Brillos suaves azul rey detrás de las tarjetas, para que el desenfoque del cristal se note (solo fondo; sin cambios de layout). */
+      #nosotros, #niveles, #galeria{
+        background-image:
+          radial-gradient(560px 340px at 12% 8%, rgba(84,182,255,.16), rgba(84,182,255,0) 70%),
+          radial-gradient(620px 380px at 88% 92%, rgba(15,71,184,.12), rgba(15,71,184,0) 70%),
+          radial-gradient(420px 300px at 78% 6%, rgba(255,217,104,.14), rgba(255,217,104,0) 70%);
+      }
+      /* Tarjetas claras: cristal blanco azulado translúcido con tinte azul rey; el texto oscuro original se sigue leyendo igual. */
+      .equipo-card, .nivel, .red-card, body .modal-padres .mp-card{
+        background:linear-gradient(135deg, rgba(255,255,255,.82), rgba(196,221,248,.58));
+        -webkit-backdrop-filter:blur(14px) saturate(160%);
+        backdrop-filter:blur(14px) saturate(160%);
+        border-color:rgba(255,255,255,.75);
+        box-shadow:0 14px 34px rgba(10,51,133,.15), inset 0 1px 0 rgba(255,255,255,.9);
+      }
+      .equipo-card{ border:1px solid rgba(255,255,255,.75); }
+      /* Tarjeta oscura de matrículas (pm-card): cristal azul marino translúcido; su texto claro se sigue leyendo igual. */
+      body .publi-mat .pm-card{
+        background:linear-gradient(150deg, rgba(27,52,102,.88), rgba(15,30,62,.94));
+        -webkit-backdrop-filter:blur(16px) saturate(150%);
+        backdrop-filter:blur(16px) saturate(150%);
+        border:1px solid rgba(140,190,255,.35);
+        box-shadow:0 30px 70px rgba(0,0,0,.5), inset 0 1px 0 rgba(160,205,255,.35);
+      }
+      /* Modo oscuro del sistema: la tarjeta de nivel usa cristal oscuro para mantener legible su texto claro. */
+      @media (prefers-color-scheme: dark){
+        .nivel{
+          background:linear-gradient(135deg, rgba(43,66,104,.55), rgba(20,32,52,.68));
+          border-color:rgba(160,195,245,.30);
+          box-shadow:0 14px 34px rgba(0,0,0,.45), inset 0 1px 0 rgba(190,215,250,.25);
+        }
+      }
+    </style>
 </head>
   <body>
 
