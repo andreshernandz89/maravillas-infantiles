@@ -217,6 +217,36 @@
 .ev-f small{font-size:10px;text-transform:uppercase;letter-spacing:.04em}
 .sesion-avatar{width:40px;height:40px;flex:none;border-radius:50%;background:#0792FE;color:#fff;font-weight:800;font-size:15px;display:inline-flex;align-items:center;justify-content:center}
 </style>
+    <!-- ESTILO CRISTAL: capa glassmorphism aprobada por Andres (2026-12-30), mismo lenguaje visual aplicado al sitio web de Maravillas. Solo apariencia de superficies: no cambia tamanos, posiciones, textos, contenido ni funcionalidad. -->
+    <style>
+      /* === ESTILO CRISTAL (glass) — agregado 2026-12-30 === */
+      /* Brillos suaves azul rey detras de las tarjetas, para que el desenfoque del cristal se note (solo fondo; sin cambios de layout). */
+      main{
+        background-image:
+          radial-gradient(560px 340px at 10% 0%, rgba(84,182,255,.16), rgba(84,182,255,0) 70%),
+          radial-gradient(620px 420px at 95% 30%, rgba(15,71,184,.10), rgba(15,71,184,0) 70%),
+          radial-gradient(460px 320px at 80% 95%, rgba(255,217,104,.12), rgba(255,217,104,0) 70%);
+      }
+      /* Tarjetas claras: cristal blanco azulado translucido con tinte azul rey; el texto oscuro original se sigue leyendo igual. */
+      body .card, body .hero-padres, #accesos .tile{
+        background:linear-gradient(135deg, rgba(255,255,255,.82), rgba(196,221,248,.58));
+        -webkit-backdrop-filter:blur(14px) saturate(160%);
+        backdrop-filter:blur(14px) saturate(160%);
+        border-color:rgba(255,255,255,.75);
+        box-shadow:0 14px 34px rgba(10,51,133,.15), inset 0 1px 0 rgba(255,255,255,.9);
+      }
+      #accesos .tile{ border:1.5px solid rgba(255,255,255,.75); }
+      /* Superficies internas menores: cristal mas ligero. */
+      body .stat, body .dia-card, body .ev-chip, .login-tab:not(.activa), .proc-paso:not(.proc-ok):not(.proc-actual){
+        background:linear-gradient(135deg, rgba(255,255,255,.62), rgba(214,233,252,.42));
+        -webkit-backdrop-filter:blur(10px) saturate(150%);
+        backdrop-filter:blur(10px) saturate(150%);
+        border-color:rgba(255,255,255,.65);
+      }
+      @media print{
+        body .card, body .hero-padres, body .stat, body .dia-card{ -webkit-backdrop-filter:none; backdrop-filter:none; }
+      }
+    </style>
 </head>
 <body class="vista-acceso">
 <div class="doodles" aria-hidden="true"></div>
